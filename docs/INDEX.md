@@ -22,7 +22,7 @@ listed below with the question it answers; if you already know your symptom, jum
 1. [docs/INSTALL_SERVER.md](INSTALL_SERVER.md) - decide the DNS/TLS layout, then bring up the VPS:
    base system, firewall, tunnel account, sshd, panel, database, systemd, nginx.
 2. [docs/CONFIGURATION.md](CONFIGURATION.md) - every `TUNNELGATE_` setting (`app/config.py`
-   defines 63) with its default, what it changes and how it fails when it is wrong.
+   defines 65) with its default, what it changes and how it fails when it is wrong.
 3. [docs/INSTALL_ROUTER.md](INSTALL_ROUTER.md) - create a router in the panel, run the one-line
    install command, verify the tunnel and the console.
 4. [docs/OPERATIONS.md](OPERATIONS.md) - health and status, routine tasks, the common-failure
@@ -81,6 +81,7 @@ listed below with the question it answers; if you already know your symptom, jum
 | TLS termination, certificates and the nginx site | [docs/INSTALL_SERVER.md §6](INSTALL_SERVER.md); [deploy/README.md](../deploy/README.md) for the artefact inventory |
 | The panel is behind a load balancer and audit/rate limits show the proxy's address | [docs/INSTALL_SERVER.md §7](INSTALL_SERVER.md) "Behind a reverse proxy or load balancer"; the app side is `TUNNELGATE_TRUSTED_PROXIES` |
 | Which environment variable controls X | [docs/CONFIGURATION.md](CONFIGURATION.md) (complete), [deploy/env/tunnelgate.env.example](../deploy/env/tunnelgate.env.example) (the shipped inventory) |
+| Put the panel and the tunnel listeners on different interfaces | [docs/CONFIGURATION.md](CONFIGURATION.md) "Listen sockets", then Trap 11 before you move the tunnel address off loopback and Trap 12 before you move the panel address |
 | Which CLI command does X | [docs/CLI.md](CLI.md) |
 | Upgrade the panel; move it to a new host without reinstalling routers | [docs/INSTALL_SERVER.md §9 and §7](INSTALL_SERVER.md); [docs/OPERATIONS.md §5](OPERATIONS.md) |
 | Back up or restore the database, keys and routes | [docs/OPERATIONS.md §5](OPERATIONS.md); [docs/INSTALL_SERVER.md §11](INSTALL_SERVER.md) |

@@ -176,7 +176,18 @@ TUNNELGATE_SSH_USER=tunnelgate
 TUNNELGATE_AUTHORIZED_KEYS_PATH=$DATA_DIR/.ssh/authorized_keys
 TUNNELGATE_SSHD_RELOAD_COMMAND=
 
-# --- ports (loopback only, NEVER opened in the firewall) ---
+# --- listen addresses ---------------------------------------------------
+# Two addresses that used to be one. The panel address is what uvicorn binds (and what the
+# nginx vhost on this host dials); the tunnel address is what sshd binds for the router
+# tunnels and what every authorized_keys permitlisten= is written from. Both are loopback
+# here: this installer puts nginx on the same host and ships the sshd drop-in with
+# GatewayPorts no, so a non-loopback tunnel address would both need that line changed by
+# hand and open the tunnel pool in the firewall. Set them in this file if you need
+# something else - the launcher resolves empty/unset back to 127.0.0.1.
+TUNNELGATE_PANEL_BIND_ADDRESS=127.0.0.1
+TUNNELGATE_TUNNEL_BIND_ADDRESS=127.0.0.1
+
+# --- ports (both pools are sshd listeners on the address above, never opened) ---
 TUNNELGATE_PORT_MIN=20000
 TUNNELGATE_PORT_MAX=25000
 TUNNELGATE_CONSOLE_PORT_MIN=25001

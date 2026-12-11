@@ -61,8 +61,14 @@ def port_free_in_os(port: int, *, host: str | None = None) -> bool:
     still makes bind fail with EADDRINUSE.
     """
     s = get_settings()
-    address = host or s.bind_address or "127.0.0.1"
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # Probe the address the listener will actually be created on: a port free on loopback can
+    # be taken on the LAN interface, and the reverse of that, so checking the wrong one lets the
+    # pool hand out a port sshd then refuses to bind.
+    address = host or s.tunnel_listen_address
+    # An IPv6 listener needs an AF_INET6 socket; an AF_INET one raises EAFNOSUPPORT on bind,
+    # which would read as "every port in the pool is taken" and refuse every new router.
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((address, int(port)))

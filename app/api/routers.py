@@ -159,7 +159,13 @@ def router_out(item: Router, *, token: BootstrapToken | None = None, settings=No
         reverse_port=item.remote_port,
         console_port=item.console_port,
         console_ready=console_ready(item),
-        bind_address=item.bind_address,
+        # The address this router's listener was granted, i.e. what the renderer used. Reporting
+        # the raw column would show "127.0.0.1" on every router created before the tunnel
+        # address setting existed, even though the live key line and vhost use the setting -
+        # a UI fact that disagrees with the only file that decides where sshd binds.
+        bind_address=(
+            settings.tunnel_listen_address if settings is not None else item.bind_address
+        ),
         url=settings.router_url(item.slug) if settings is not None else None,
         # The clickable form: same host, but through /__tg/enter so the panel can install a
         # router-scoped cookie. `url` alone cannot authenticate from a fresh browser, which is
@@ -244,7 +250,7 @@ async def create_router(
         notes=payload.notes,
         http_port=int(payload.http_port),
         status=STATUS_PENDING,
-        bind_address=settings.bind_address,
+        bind_address=settings.tunnel_listen_address,
         ssh_user=settings.ssh_user,
         created_by_id=user.id,
     )

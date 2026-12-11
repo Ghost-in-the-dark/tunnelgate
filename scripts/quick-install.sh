@@ -22,6 +22,8 @@ GATEWAY_HOST=""
 ALLOW_SHARED_ORIGIN=0
 HTTP_PORT=80
 PANEL_PORT=8080
+PANEL_BIND=127.0.0.1
+TUNNEL_BIND=127.0.0.1
 PUBLIC_SCHEME=https
 PROXY_HOPS=1
 ADMIN_PASSWORD=""
@@ -91,6 +93,11 @@ OPTIONS
   --run-as user|root     panel service account (default: ask, then user)
   --port N               plain-HTTP port your proxy forwards to    (default 80)
   --panel-port N         loopback port the panel listens on        (default 8080)
+  --panel-bind ADDR      interface the PANEL listens on            (default 127.0.0.1)
+  --tunnel-bind ADDR     interface the SSH reverse listener binds  (default 127.0.0.1)
+                         - separate settings on purpose: moving one does not move the
+                           other. Moving --tunnel-bind off loopback needs GatewayPorts
+                           clientspecified in the sshd drop-in AND a firewall rule.
   --public-scheme http   scheme browsers use                       (default https)
   --proxy-hops N         how many proxies append X-Forwarded-For   (default 1)
   --admin-password PW    admin password (else generated, printed nowhere)
@@ -111,8 +118,10 @@ account, in both --run-as modes: it is created passwordless, shell-less and allo
 only to open reverse listeners.
 
 FIREWALL: exactly one port is opened, the plain-HTTP one, and only if ufw exists. The
-tunnel pool (20000-25000) and console pool (25001-30000) are sshd listeners on
-127.0.0.1 and must stay closed: publishing them exposes every router's LuCI directly.
+tunnel pool (20000-25000) and console pool (25001-30000) are sshd listeners and,
+with the default --tunnel-bind 127.0.0.1, must stay closed: publishing them exposes
+every router's LuCI directly. --tunnel-bind with anything but a loopback address is
+NOT backed by a firewall rule by this script - see the warning it prints.
 TUNNELGATE_USAGE_EOF
     exit "${1:-0}"
 }
@@ -180,6 +189,10 @@ while [ $# -gt 0 ]; do
         --port=*) HTTP_PORT=${1#*=}; shift ;;
         --panel-port) need_value "$@"; PANEL_PORT=$2; shift 2 ;;
         --panel-port=*) PANEL_PORT=${1#*=}; shift ;;
+        --panel-bind) need_value "$@"; PANEL_BIND=$2; shift 2 ;;
+        --panel-bind=*) PANEL_BIND=${1#*=}; shift ;;
+        --tunnel-bind) need_value "$@"; TUNNEL_BIND=$2; shift 2 ;;
+        --tunnel-bind=*) TUNNEL_BIND=${1#*=}; shift ;;
         --public-scheme) need_value "$@"; PUBLIC_SCHEME=$2; shift 2 ;;
         --public-scheme=*) PUBLIC_SCHEME=${1#*=}; shift ;;
         --proxy-hops) need_value "$@"; PROXY_HOPS=$2; shift 2 ;;
@@ -281,6 +294,25 @@ esac
 case "$REF" in
     *[!a-zA-Z0-9._/-]*) die "--ref may contain only letters, digits, dot, dash, slash and underscore" ;;
 esac
+# Both addresses end up in a unit that /bin/sh expands and in a heredoc this script
+# writes, so keep them to something a shell cannot reinterpret: an IPv4 or IPv6 literal,
+# or a bare host name. A URL, a path, whitespace or a host:port pair has no business
+# being handed to bind(2) - and the app refuses the same shapes at start-up, so catching
+# them here fails before anything is installed instead of after.
+check_bind_address() {
+    case "$2" in
+        "") die "--$1 needs a value" ;;
+        *[!A-Za-z0-9.:_-]*)
+            die "--$1 must be an IP address or host name, without a scheme or a path (got: $2)" ;;
+    esac
+    # One colon is a port; an IPv6 literal always carries at least two.
+    case "$2" in
+        *:*:*) ;;
+        *:*) die "--$1 takes an address only; the port has its own flag (got: $2)" ;;
+    esac
+}
+check_bind_address panel-bind "$PANEL_BIND"
+check_bind_address tunnel-bind "$TUNNEL_BIND"
 
 # ---------------------------------------------------------------- router layout
 # Which nginx vhost(s) this run installs, and the one security decision in it. Decided
@@ -435,7 +467,28 @@ VHOST_ENABLED=/etc/nginx/sites-enabled/$SERVICE.conf
 GATEWAY_VHOST_AVAILABLE=/etc/nginx/sites-available/$SERVICE-gateway.conf
 GATEWAY_VHOST_ENABLED=/etc/nginx/sites-enabled/$SERVICE-gateway.conf
 AUTHORIZED_KEYS=$DATA_DIR/.ssh/authorized_keys
-PANEL_URL=http://127.0.0.1:$PANEL_PORT
+# The panel's DIAL address. --panel-bind is a BIND address: 0.0.0.0 and :: are not
+# destinations (connecting to them only works by accident), so they dial loopback while a
+# specific address is dialled as itself. IPv6 literals get brackets because this string is
+# spliced into a URL and into proxy_pass.
+PANEL_DIAL=$PANEL_BIND
+case "$PANEL_BIND" in
+    0.0.0.0|::|'[::]') PANEL_DIAL=127.0.0.1 ;;
+esac
+case "$PANEL_DIAL" in
+    '['*']') ;;
+    *:*) PANEL_DIAL="[$PANEL_DIAL]" ;;
+esac
+PANEL_URL=http://$PANEL_DIAL:$PANEL_PORT
+# Is the tunnel listener on loopback? With the shipped "GatewayPorts no" sshd ignores a
+# non-loopback -R bind address, so a non-loopback --tunnel-bind only works once the
+# operator flips the drop-in to clientspecified - and then that port range needs a
+# firewall rule this script does not add. Both facts are said out loud below.
+TUNNEL_BIND_LOOPBACK=1
+case "$TUNNEL_BIND" in
+    127.*|localhost|'::1'|'[::1]') TUNNEL_BIND_LOOPBACK=1 ;;
+    *) TUNNEL_BIND_LOOPBACK=0 ;;
+esac
 if [ "$HTTP_PORT" = "80" ]; then
     PUBLIC_AUTHORITY=$HOST
 else
@@ -473,6 +526,7 @@ fi
 SED_SERVICE=$(sed_repl "$SERVICE")
 SED_RUN_USER=$(sed_repl "$RUN_USER")
 SED_RUN_GROUP=$(sed_repl "$RUN_GROUP")
+SED_PANEL_DIAL=$(sed_repl "$PANEL_DIAL")
 
 say "installing TunnelGate ($SERVICE)"
 printf '     public name   %s\n' "$PUBLIC_URL"
@@ -487,6 +541,8 @@ printf '     ssh account   tunnelgate  (routers log in here; always unprivileged
 printf '     sources       %s\n' "$INSTALL_DIR"
 printf '     data          %s\n' "$DATA_DIR"
 printf '     environment   %s\n' "$ENV_FILE"
+printf '     panel bind    %s (nginx here dials %s)\n' "$PANEL_BIND" "$PANEL_DIAL"
+printf '     tunnel bind   %s (sshd reverse listeners)\n' "$TUNNEL_BIND"
 if [ "$DRY_RUN" -eq 1 ]; then
     warn "DRY RUN: nothing will be installed, written or started"
 fi
@@ -820,8 +876,19 @@ TUNNELGATE_AUTHORIZED_KEYS_PATH=$AUTHORIZED_KEYS
 # works without a reload.
 TUNNELGATE_SSHD_RELOAD_COMMAND=
 
-# --- ports (loopback only, NEVER opened in the firewall) -----------------
-TUNNELGATE_BIND_ADDRESS=127.0.0.1
+# --- listen addresses ---------------------------------------------------
+# Two addresses, two sockets, on purpose:
+#   PANEL_BIND_ADDRESS  what uvicorn binds, i.e. what this host's nginx dials.
+#   TUNNEL_BIND_ADDRESS what sshd binds for the router tunnels: it becomes the -R bind
+#                       address the agent sends and every authorized_keys permitlisten=.
+# Moving one does not move the other. Both default to loopback because there is nothing
+# in front of the tunnel pool: sshd only honours a non-loopback -R bind with
+# "GatewayPorts clientspecified" in the drop-in, and the port range would then need a
+# firewall rule this installer does not add.
+TUNNELGATE_PANEL_BIND_ADDRESS=$PANEL_BIND
+TUNNELGATE_TUNNEL_BIND_ADDRESS=$TUNNEL_BIND
+
+# --- ports --------------------------------------------------------------
 TUNNELGATE_PORT=$PANEL_PORT
 TUNNELGATE_PORT_MIN=20000
 TUNNELGATE_PORT_MAX=25000
@@ -1074,7 +1141,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
     # the console WebSocket, then the routes include line (see above).
     if ! sed -e "s#listen 80 default_server;#listen $HTTP_PORT default_server;#" \
         -e "s#listen \[::\]:80 default_server;#listen [::]:$HTTP_PORT default_server;#" \
-        -e "s#127\.0\.0\.1:8080#127.0.0.1:$PANEL_PORT#g" \
+        -e "s#127\.0\.0\.1:8080#$SED_PANEL_DIAL:$PANEL_PORT#g" \
         -e "s#panel\.example\.com#$SED_HOST#g" \
         "$REPO/deploy/nginx/tunnelgate-behind-proxy.conf" | render_routes_include >"$VHOST_AVAILABLE"
     then
@@ -1151,15 +1218,33 @@ elif [ "$DRY_RUN" -eq 0 ] && command -v ufw >/dev/null 2>&1; then
     ufw allow "$HTTP_PORT"/tcp >/dev/null
     ufw --force enable >/dev/null
     # Deliberately NOT opened: 20000-25000 (LuCI tunnels) and 25001-30000 (console).
-    # Both are sshd listeners on 127.0.0.1 for the tunnel user. Publishing them gives
-    # the internet direct, unauthenticated access to every router's LuCI and every
-    # console port, which bypasses the panel's authentication entirely.
-    ok "ufw allows $HTTP_PORT/tcp only; the tunnel and console pools stay closed"
+    # Both are sshd listeners on the tunnel bind address for the tunnel user, and with
+    # the default that address is 127.0.0.1. Publishing them gives the internet direct,
+    # unauthenticated access to every router's LuCI and every console port, which
+    # bypasses the panel's authentication entirely.
+    if [ "$TUNNEL_BIND_LOOPBACK" -eq 1 ]; then
+        ok "ufw allows $HTTP_PORT/tcp only; the tunnel and console pools stay closed"
+    else
+        ok "ufw allows $HTTP_PORT/tcp"
+        warn "--tunnel-bind $TUNNEL_BIND is NOT loopback, so the tunnel and console pools"
+        warn "  are reachable from wherever sshd binds them and ufw does NOT block them:"
+        warn "  ufw allow 20000:25000/tcp and ufw allow 25001:30000/tcp are YOUR call now,"
+        warn "  and they publish every router's LuCI and every console port directly."
+    fi
 else
     warn "ufw is not installed, so no firewall rule was added."
     warn "Open $HTTP_PORT/tcp to your proxy and NOTHING ELSE. In particular do NOT open"
-    warn "20000-25000 (tunnel pool) or 25001-30000 (console pool): both are loopback"
-    warn "sshd listeners, and exposing them bypasses the panel entirely."
+    warn "20000-25000 (tunnel pool) or 25001-30000 (console pool): both are sshd"
+    warn "listeners, and exposing them bypasses the panel entirely."
+fi
+# Said in both branches, because it is true in both and it is the half an operator cannot
+# do from this script: the sshd drop-in is installed verbatim with GatewayPorts no.
+if [ "$TUNNEL_BIND_LOOPBACK" -eq 0 ]; then
+    warn "--tunnel-bind $TUNNEL_BIND also needs the sshd drop-in changed, or sshd will"
+    warn "  silently bind 127.0.0.1 and every router tunnel will land in the wrong place:"
+    warn "  set 'GatewayPorts clientspecified' in /etc/ssh/sshd_config.d/tunnelgate.conf,"
+    warn "  run 'sshd -t && systemctl reload ssh', and check with:"
+    warn "  ss -ltnp | grep -E ':(2[0-9]{4})'"
 fi
 
 # ---------------------------------------------------------------- 11. verify
@@ -1216,11 +1301,32 @@ else
     on this host with a wildcard certificate."
     SUMMARY_EDGE=""
 fi
+# The pool paragraph is only true while the tunnel listener is loopback, so it is
+# assembled the same way the layout prose is: the summary must not claim a firewall
+# guarantee the settings just removed.
+if [ "$TUNNEL_BIND_LOOPBACK" -eq 1 ]; then
+    SUMMARY_TUNNEL="  * The tunnel and console pools stay CLOSED. Confirm sshd honours the drop-in:
+      ss -ltnp | grep -E ':(2[0-9]{4})'     # every socket must be bound to 127.0.0.1"
+else
+    SUMMARY_TUNNEL="  * The tunnel listeners bind $TUNNEL_BIND, NOT loopback, so the pools are exposed
+    to every network that can reach this host and this installer added NO firewall
+    rule for them. Before the first router connects you must:
+      - set 'GatewayPorts clientspecified' in /etc/ssh/sshd_config.d/tunnelgate.conf
+        (the shipped drop-in says 'GatewayPorts no', which makes sshd ignore the
+        non-loopback bind address and listen on 127.0.0.1 instead), then
+        'sshd -t && systemctl reload ssh';
+      - decide who may reach 20000-25000 and 25001-30000, e.g.
+        'ufw allow from <your network> to any port 20000:25000 proto tcp' - opening
+        them to the world publishes every router's LuCI and every console port.
+      ss -ltnp | grep -E ':(2[0-9]{4})'     # verify the bind address you asked for"
+fi
 cat <<SUMMARY
 
 TunnelGate is installed on this host.
 
-  through nginx (your proxy forwards here)   http://127.0.0.1:$HTTP_PORT
+  through nginx (your proxy forwards here)   http://<this host>:$HTTP_PORT
+  panel listens on                           $PANEL_BIND:$PANEL_PORT  (nginx dials $PANEL_DIAL)
+  tunnel listeners bind                      $TUNNEL_BIND (sshd, ports 20000-30000)
   public name                                $PUBLIC_URL
   routers                                    $SUMMARY_ROUTERS
   admin user                                 admin
@@ -1286,8 +1392,7 @@ SECURITY NOTES
 $SUMMARY_SECURITY
   * The audit log records the address your proxy reports. With --proxy-hops 1 that is
     the proxy's own, which is unforgeable but shared by every client.
-  * The tunnel and console pools stay CLOSED. Confirm sshd honours the drop-in:
-      ss -ltnp | grep -E ':(2[0-9]{4})'     # every socket must be bound to 127.0.0.1
+$SUMMARY_TUNNEL
   * Back up, separately and together: $DATA_DIR/tunnelgate.db,
     $DATA_DIR/.ssh/authorized_keys, and TUNNELGATE_SECRET_KEY from $ENV_FILE.
     Losing the secret key invalidates every stored console key.

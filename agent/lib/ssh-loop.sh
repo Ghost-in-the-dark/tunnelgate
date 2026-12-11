@@ -73,11 +73,26 @@ cfg_get() {
     printf '%s' "$_tg_value"
 }
 
+# bracket_addr <address> -> address usable inside -R / PermitListen.
+# sshd needs an IPv6 literal in brackets ("[::1]:8080"); a bare "::1:8080" makes sshd
+# discard the whole forward (and the panel's authorized_keys line is built the same way).
+bracket_addr() {
+    case "$1" in
+        *:*) printf '[%s]' "$1" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
 ssh_host=$(cfg_get ssh_host)
 ssh_port=$(cfg_get ssh_port)
 ssh_user=$(cfg_get ssh_user)
 tunnel_port=$(cfg_get tunnel_port)
 local_port=$(cfg_get local_port)
+# The bind address the panel sent in the exchange (persisted here by the installer). It is
+# authoritative: the panel renders every PermitListen= from its tunnel setting alone, so if
+# this script second-guessed it - e.g. "prefer a local value when the panel sent loopback" -
+# the router would ask for a forward sshd has already refused. Default only when absent.
+bind_address=$(cfg_get bind_address)
 key_path=$(cfg_get key_path)
 known_hosts=$(cfg_get known_hosts_path)
 console_enabled=$(cfg_get console_enabled)
@@ -95,6 +110,7 @@ console_target_port=$(cfg_get console_target_port)
 [ -n "$ssh_port" ] || ssh_port=22
 [ -n "$ssh_user" ] || ssh_user=root
 [ -n "$local_port" ] || local_port=80
+[ -n "$bind_address" ] || bind_address=127.0.0.1
 [ -n "$key_path" ] || key_path=$DEFAULT_KEY
 [ -n "$known_hosts" ] || known_hosts=$DEFAULT_KNOWN_HOSTS
 [ -n "$console_target_port" ] || console_target_port=22
@@ -104,7 +120,7 @@ console_target_port=$(cfg_get console_target_port)
     exit 1
 }
 
-log "agent starting (ssh $ssh_user@$ssh_host:$ssh_port, tunnel $tunnel_port -> 127.0.0.1:$local_port)"
+log "agent starting (ssh $ssh_user@$ssh_host:$ssh_port, tunnel $(bracket_addr "$bind_address"):$tunnel_port -> 127.0.0.1:$local_port)"
 
 while :; do
     # A private directory per reconnect; if it cannot be created, skip the capture rather than
@@ -133,7 +149,7 @@ while :; do
         -o ConnectTimeout=20 \
         -o LogLevel=ERROR \
         -p "$ssh_port" \
-        -R "127.0.0.1:$tunnel_port:127.0.0.1:$local_port"
+        -R "$(bracket_addr "$bind_address"):$tunnel_port:127.0.0.1:$local_port"
 
     if [ "$console_enabled" = "1" ] && [ -n "$console_port" ]; then
         set -- "$@" -R "127.0.0.1:$console_port:127.0.0.1:$console_target_port"

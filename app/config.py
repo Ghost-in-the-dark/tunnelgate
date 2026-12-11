@@ -2,16 +2,77 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SLUG_RE = r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"
+
+# A bare host name as bind(2) and PermitListen accept it: no scheme, no port, no path.
+# Deliberately permissive about shape and strict about the two mistakes that produce a
+# SILENT outage rather than an error: "http://10.0.0.5" and "10.0.0.5:8080" are each a host
+# with something attached, and both would end up interpolated into an authorized_keys line
+# that sshd then discards whole - the fleet stops authenticating and nothing logs it.
+_HOSTISH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+
+
+def bracket_address(address: str) -> str:
+    """Render an address the way it must appear inside a host:port pair."
+
+    Only IPv6 needs it, but every caller that builds "<address>:<port>" for nginx, for
+    sshd PermitListen or for a dial target has to go through here. An unbracketed literal
+    such as ::1:20001 is not parsed as address-plus-port by anything, and inside
+    authorized_keys it makes sshd reject the WHOLE line ("bad key options"), whose only
+    symptom is "Permission denied (publickey)" for every router at once.
+    """
+    text = str(address or "").strip()
+    if ":" in text and not text.startswith("["):
+        return f"[{text}]"
+    return text
+
+
+def validate_listen_address(value: str) -> str:
+    """Validate one listen address. Empty means unset and is allowed."
+
+    An empty value carries meaning: follow the deprecated TUNNELGATE_BIND_ADDRESS, then
+    127.0.0.1. Anything else has to be a bare host, because the value is handed to bind(2),
+    to sshd PermitListen and to nginx proxy_pass, none of which re-parse a URL - and
+    uvicorn treats an empty --host as the wildcard, which would publish the panel.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if any(ch.isspace() for ch in text):
+        raise ValueError(f"{text!r} contains whitespace")
+    if "://" in text or "/" in text:
+        raise ValueError(f"{text!r} is a URL; give the address only, for example 10.0.0.5")
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    if ":" in text:
+        try:
+            ipaddress.IPv6Address(text)
+        except ValueError:
+            host, _, maybe_port = text.rpartition(":")
+            if host and maybe_port.isdigit():
+                raise ValueError(
+                    f"{text!r} carries a port; give the address only - the port is set by "
+                    "TUNNELGATE_PORT or by the tunnel port pool"
+                ) from None
+            raise ValueError(
+                f"{text!r} is not an IPv6 literal; give the address without brackets or port"
+            ) from None
+        return text
+    if not _HOSTISH_RE.match(text):
+        raise ValueError(f"{text!r} is not a usable address; give an IP or host name")
+    return text
+
 
 # Slugs that must never be handed to a router. In subdomain mode a slug is a DNS label and
 # any valid label works, but path mode publishes the router at <gateway>/<slug>/ on the
@@ -151,6 +212,28 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ tunnels
     port_min: int = 20000
     port_max: int = 25000
+    # Address the sshd reverse-tunnel listeners bind, i.e. what goes into each router's
+    # authorized_keys permitlisten= and what nginx proxy_passes to. Empty means "follow
+    # TUNNELGATE_BIND_ADDRESS, then 127.0.0.1"; see tunnel_listen_address.
+    #
+    # Changing this to a non-loopback address is a TWO-part change, and half of it fails
+    # silently: sshd with GatewayPorts no DISCARDS the requested address and binds 127.0.0.1
+    # instead, so the panel looks configured and the listener is still local. The drop-in has
+    # to say GatewayPorts clientspecified as well, and then the ports are reachable on that
+    # interface, which means the firewall rule this project otherwise never needs. `tunnelgate
+    # doctor` checks both halves against the live sshd.
+    tunnel_bind_address: str = ""
+    # Address the PANEL (uvicorn) binds. Empty means "follow TUNNELGATE_BIND_ADDRESS, then
+    # 127.0.0.1"; see panel_listen_address. Only the launcher can act on this - the app
+    # validates it at startup so a typo is a refusal, not a server that came up somewhere
+    # unexpected (uvicorn treats an empty --host as the wildcard).
+    #
+    # This is the setting that lets the panel and the tunnel listeners live on different
+    # interfaces: the panel on a private network the operator's reverse proxy reaches, the
+    # tunnel listeners on loopback, or the reverse.
+    panel_bind_address: str = ""
+    # Deprecated: the single address both of the above used to share. Still read as the
+    # fallback so an existing /etc/tunnelgate.env keeps working unchanged.
     bind_address: str = "127.0.0.1"
     router_http_port: int = 80
     bootstrap_ttl_minutes: int = 15
@@ -226,6 +309,24 @@ class Settings(BaseSettings):
     # "on unless TUNNELGATE_ENV=production", which keeps the dev experience and closes the
     # hole in the default production deployment.
     docs_enabled: bool | None = None
+
+    @field_validator("panel_bind_address", "tunnel_bind_address", "bind_address", mode="before")
+    @classmethod
+    def _check_listen_address(cls, value: object) -> str:
+        """Refuse a listen address that would silently bind somewhere else.
+
+        These values reach bind(2) (directly or through uvicorn), sshd PermitListen and an
+        nginx proxy_pass. Each of those fails in its own quiet way: uvicorn turns an empty
+        --host into the wildcard, sshd discards an authorized_keys line it cannot parse, and
+        a URL in proxy_pass fails nginx -t long after the panel collected the value. Validating
+        once here turns all three into one refusal at startup.
+        """
+        if value is None:
+            return ""
+        try:
+            return validate_listen_address(str(value))
+        except ValueError as exc:
+            raise ValueError(f"TUNNELGATE listen address: {exc}") from None
 
     # ------------------------------------------------------------------ derived
     @property
@@ -318,6 +419,57 @@ class Settings(BaseSettings):
         from .services.proxy import router_url as _router_url
 
         return _router_url(self, slug)
+
+    @property
+    def panel_listen_address(self) -> str:
+        """Address the panel (uvicorn) should bind: the new knob, else the shared fallback.
+
+        ONLY the launcher can act on this. uvicorn is started by systemd, by the docker
+        entrypoint or by an operator's own command line, and none of them read Python
+        settings - the unit passes the variable through and this property exists so the app
+        can tell doctor what the launcher was supposed to do, and can refuse to start when
+        the value is something uvicorn would turn into a wildcard bind.
+        """
+        return self.panel_bind_address or self.bind_address or "127.0.0.1"
+
+    @property
+    def tunnel_listen_address(self) -> str:
+        """Address the sshd reverse listeners bind, and the address nginx proxies to."""
+        return self.tunnel_bind_address or self.bind_address or "127.0.0.1"
+
+    @property
+    def proxy_trust_entries(self) -> list[str]:
+        """Peers whose forwarded headers are believed: the configured list plus our own address.
+
+        A reverse proxy on this host that dials the panel at a NON-loopback address - which is
+        exactly what TUNNELGATE_PANEL_BIND_ADDRESS is for - presents that address as its socket
+        peer, because the kernel sources a local connection from the address it is dialling.
+        With the shipped loopback-only list, such a proxy is untrusted: every client address in
+        X-Forwarded-For is then ignored, every audit row records the panel's own address, and
+        the login limiter serves one bucket for the whole internet. Measured, not assumed.
+
+        Trusting the panel's own address is safe in the direction that matters: a remote client
+        cannot make its source address be the panel's, so it cannot borrow this entry. The same
+        widening has to reach uvicorn's own list (--forwarded-allow-ips in the unit and the
+        entrypoint), which is why both launchers derive that flag from the address they resolve.
+        """
+        entries = [str(item) for item in self.trusted_proxies]
+        own = str(self.panel_listen_address or "").strip().strip("[]")
+        if own and own not in ("127.0.0.1", "::1", "0.0.0.0", "::") and own not in entries:
+            entries.append(own)
+        return entries
+
+    @property
+    def tunnel_dial_address(self) -> str:
+        """Where this host should DIAL a tunnel listener.
+
+        Not the same as tunnel_listen_address: a listener bound to the wildcard is not a
+        usable destination, and connecting to 0.0.0.0 or :: succeeds only by accident of the
+        kernel. The health check always runs on the panel host, so a wildcard listener is
+        reached over loopback.
+        """
+        address = self.tunnel_listen_address
+        return "127.0.0.1" if address in ("0.0.0.0", "::", "[::]") else address
 
     @property
     def console_bind_address(self) -> str:

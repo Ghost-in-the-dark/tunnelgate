@@ -186,6 +186,10 @@ export interface PanelConfig {
   route_mode: string
   /** The single host routers are published under in path mode; empty otherwise. */
   gateway_host: string
+  /** Address the panel's own HTTP listener binds. Read-only: it is set at launch, not here. */
+  panel_listen_address: string
+  /** Address the routers' reverse-tunnel listeners bind. Read-only, same reason. */
+  tunnel_listen_address: string
   bootstrap_ttl_minutes: number
   poll_interval_seconds: number
   proxy_driver: string

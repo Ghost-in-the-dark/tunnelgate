@@ -21,7 +21,7 @@ bootstrap flow, or anything in `app/security.py`.
 
 | # | Adversary | Goal | Mitigation |
 |---|---|---|---|
-| A1 | Internet scanner | Reach a router's LuCI | Nothing listens on a public port; listeners are `127.0.0.1` only; nginx requires a panel session |
+| A1 | Internet scanner | Reach a router's LuCI | Nothing listens on a public port; listeners are `127.0.0.1` by default; nginx requires a panel session. Setting a non-loopback tunnel address deliberately gives this up for the network that can route to it, unless the firewall rule is added - see [When the tunnel address is not loopback](#when-the-tunnel-address-is-not-loopback) |
 | A2 | Someone who steals an install command (shoulder-surf, chat log) | Onboard a rogue router / hijack a router slot | Token single use, 15 min, hashed at rest, bound to one router row; unconsumed tokens are invalidated on rotate |
 | A3 | Compromised **router** | Pivot into the VPS, reach other routers | Tunnel key is a `permitlisten`-only key: no shell, no pty, no local forwarding, no agent forwarding; sshd `Match user tunnelgate` additionally enforces `ForceCommand /bin/false`, `PermitOpen none`, `GatewayPorts no`, and `AllowTcpForwarding remote` only |
 | A4 | Compromised **VPS panel** (RCE in the app) | Steal keys that grant access to routers | Tunnel private keys are never stored at all; console private keys are AES-GCM sealed and only unsealed per handshake (an RCE with the master key can still decrypt them - documented limitation) |
@@ -80,7 +80,7 @@ permitlisten="127.0.0.1:20001",permitlisten="127.0.0.1:25001" ssh-ed25519 AAAA..
 The obvious-looking line starts with `restrict`. It does **not** work. `restrict` expands to
 `no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc`, and OpenSSH
 evaluates `permitlisten` **after** the blanket `no-port-forwarding` denial, so every `ssh -R`
-fails with `remote port forwarding failed for listen port N`. Verified against OpenSSH 10.2 with
+fails with `remote port forwarding failed for listen port N`. Verified against OpenSSH 10.0p2 with
 a throwaway sshd during development. The renderer therefore spells the restrictions out and
 adds `permitopen="127.0.0.1:1"` explicitly; a unit test (`tests/test_keys.py`) asserts
 that `restrict` never appears in the output.
@@ -106,13 +106,14 @@ file: a rejected line and a working line look identical until a connection is tr
 What the key **cannot** do: run a command, allocate a pty, forward the agent, forward X11, run
 `~/.ssh/rc`, open any local forward, or listen on any port except its own.
 
-What it **can** do: open a listener on `127.0.0.1:<its tunnel port>` and
+What it **can** do: open a listener on the panel host's tunnel address at its tunnel port and on
 `127.0.0.1:<its console port>`, and feed connections to the router's own sshd. That is the whole
-capability, and it is exactly what is needed.
+capability, and it is exactly what is needed. The tunnel address is `127.0.0.1` unless the
+operator moved it - see [When the tunnel address is not loopback](#when-the-tunnel-address-is-not-loopback).
 
 ### sshd side (defence in depth)
 
-`deploy/sshd_tunnelgate.conf`:
+`deploy/sshd/tunnelgate.conf`:
 
 ```
 Match User tunnelgate
@@ -132,6 +133,60 @@ Match User tunnelgate
 
 Load it with `Include /etc/ssh/sshd_config.d/tunnelgate.conf` and validate with `sshd -t`
 before reloading - a broken `Match` block locks you out.
+
+The panel's own listen address and the tunnel listeners' address are two separate settings
+(`TUNNELGATE_PANEL_BIND_ADDRESS` and `TUNNELGATE_TUNNEL_BIND_ADDRESS`), and moving the panel
+does not move the listeners. Everything below assumes the shipped value: the listeners are on
+`127.0.0.1`.
+
+### When the tunnel address is not loopback
+
+Setting `TUNNELGATE_TUNNEL_BIND_ADDRESS` to a LAN address changes what this section claims, and
+it is not a one-line change. sshd's `GatewayPorts no` - the line above - **discards** a
+non-loopback `permitlisten=` address and binds `127.0.0.1` in its place. Nothing errors: the key
+line is accepted, the router authenticates, the forward comes up, and the listener is simply not
+where the setting says it is. The vhost proxies to an address nothing answers on, and every
+router 502s with no message anywhere except the browser. This was measured against OpenSSH 10.0p2;
+a value that lands on the wrong interface is the normal outcome, not an edge case.
+
+The address takes effect only when sshd runs `GatewayPorts clientspecified`. That value binds
+exactly the address the key line was granted - it still refuses a client that asks for any other
+address, so `permitlisten=` keeps enforcing the per-router address and nothing is widened. Both
+the setting and the drop-in line have to change together; either alone is a no-op or a lie.
+
+Three things follow, none of them optional:
+
+1. **The firewall rule becomes required.** With loopback listeners the tunnel port range is
+   unreachable from outside and this document's "never open it" rule holds. On a LAN address the
+   ports answer on that interface, and moving the address without the rule publishes every
+   router's LuCI - unauthenticated at the TCP level, with only LuCI's own login in the way. Allow
+   the range from exactly the networks that must reach it and nothing else.
+2. **`permitlisten` still constrains the port, and now the address too.** A router still cannot
+   ask for a port it was not granted, and `clientspecified` binds the granted address rather than
+   whatever the client requested. The blast radius of one stolen device key is unchanged in the
+   port dimension; it grows in the network dimension, because the listener is reachable by
+   anything that can route to that address instead of only by the local proxy.
+3. **IPv6 needs brackets, and getting it wrong is silent at the file and fatal at the door.** A
+   bare `::1` inside `permitlisten="::1:20001"` is not parseable, and sshd rejects the **entire**
+   `authorized_keys` line with `bad key options` - not just that one forward. Every router then
+   fails authentication with `Permission denied (publickey)` and nothing else. The app brackets
+   the address itself (`bracket_address()`) and the agent does the same for its `-R`, so the
+   value goes in the environment bare: `TUNNELGATE_TUNNEL_BIND_ADDRESS=fd00::41`.
+
+`app.cli doctor` compares the setting with what `sshd -T` actually reports under "tunnel
+listener": with a non-loopback address and anything other than `clientspecified` it fails and
+names both halves; when the two agree it warns that the port range is now reachable on that
+address. Run it after the change, before trusting the deployment.
+
+Existing routers need no migration. The address comes from the setting alone, not from any router
+row, so the `permitlisten=` grants and the generated vhosts follow the new value the next time
+they are rendered - the column that records what a router was handed is not an input and cannot
+pin a router to the old address. What does not move by itself is the router's own half: the agent
+stores the bind address the exchange gave it, so an installed router keeps asking for the address
+it was installed with until it is installed again with a fresh token. Change this at install time,
+or reinstall the routers that should move, so the grant, the vhost and the `-R` agree -
+`app.cli doctor` names the routers still on the old address under "installed routers". See
+[docs/CONFIGURATION.md](CONFIGURATION.md) Trap 11 for the procedure.
 
 ## 4. Key material lifecycle
 
@@ -418,9 +473,14 @@ attacker can make the browser fetch but not execute.
 ## 7. Transport and host hardening
 
 * TLS 1.2+ only, HSTS in `deploy/nginx/tunnelgate.conf`, modern cipher list.
-* The panel binds to loopback behind nginx; only 80/443 are public, plus SSH.
-* The tunnel listener range is **never** opened in the firewall; it is loopback-only by design
-  (`GatewayPorts no` + `permitlisten="127.0.0.1:..."`).
+* The panel binds to loopback behind nginx by default; only 80/443 are public, plus SSH. Setting
+  `TUNNELGATE_PANEL_BIND_ADDRESS` to a LAN address is a deliberate choice for a proxy on another
+  host, and then the firewall must limit the panel port to that proxy.
+* The tunnel listener range is **never** opened in the firewall **while the tunnel address is
+  loopback** - the shipped default (`GatewayPorts no` + `permitlisten="127.0.0.1:..."`). Point
+  `TUNNELGATE_TUNNEL_BIND_ADDRESS` at another interface and the range becomes reachable there and
+  the rule becomes required, together with `GatewayPorts clientspecified` - see
+  [When the tunnel address is not loopback](#when-the-tunnel-address-is-not-loopback).
 * `systemd` unit runs unprivileged with `NoNewPrivileges`, `ProtectSystem=strict`,
   `ProtectHome`, `PrivateTmp`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, and
   `ReadWritePaths` limited to the data directory.
@@ -514,10 +574,13 @@ Rules, in order:
    separately: a `127.0.0.0/8` entry does not trust an `::1` peer, and `::ffff:127.0.0.1` is
    normalised to `127.0.0.1` so a dual-stack listener behaves the same either way.
 
-The shipped systemd unit and Docker entrypoint both bind loopback and pass
-`--proxy-headers --forwarded-allow-ips 127.0.0.1` to uvicorn, so the loopback default is correct
-out of the box. **uvicorn has its own trust list** - `--forwarded-allow-ips` - which is a
-separate knob from `TUNNELGATE_TRUSTED_PROXIES`, and both matter: uvicorn rewrites the ASGI
+The shipped systemd unit and Docker entrypoint both resolve the panel address in the documented
+order (`TUNNELGATE_PANEL_BIND_ADDRESS`, then the deprecated `TUNNELGATE_BIND_ADDRESS`, then
+`127.0.0.1`) and pass `--proxy-headers --forwarded-allow-ips 127.0.0.1` to uvicorn, so loopback is
+what you get unless you ask for something else. A launcher of your own has to resolve that chain
+too: an empty `--host` is uvicorn's wildcard, not loopback. **uvicorn has its own trust list** -
+`--forwarded-allow-ips` - which is a separate knob from `TUNNELGATE_TRUSTED_PROXIES`, and both
+matter: uvicorn rewrites the ASGI
 scope's `client` and `scheme` for its trusted peers, while the app resolves the client address
 from the raw header for its own trusted peers. The authoritative one for every control in this
 document is the app's, which is why a narrow `--forwarded-allow-ips` does not by itself break
@@ -590,7 +653,10 @@ ship to a log store you cannot rewrite (`journald` + off-host forwarding); the s
       `--forwarded-allow-ips` names the same set; if there is no proxy in front, leave both at
       `127.0.0.1` and confirm that a request with a forged `X-Forwarded-For` from another host
       still audits the real peer address
-- [ ] Port ranges 20000-30000 bound to loopback only (verify with `ss -ltn`)
+- [ ] Port ranges 20000-30000 bound to the address you configured, not a wildcard (verify with
+      `ss -ltn`). Loopback is the default and needs no firewall rule; any other address needs
+      `GatewayPorts clientspecified` in the sshd drop-in **and** a firewall rule for the range
+      (see [When the tunnel address is not loopback](#when-the-tunnel-address-is-not-loopback))
 - [ ] The agent endpoint verifies certificates: `GET /api/v1/settings/agent-endpoint` reports
       `verify_tls: true`, and no router has `tunnelgate.main.tls_verify=0` unless the §7
       trade-off was accepted deliberately

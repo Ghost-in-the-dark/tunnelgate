@@ -270,6 +270,23 @@ if [ -z "$EXEC_PATH" ] && [ -n "$UNIT_FILE" ] && [ -r "$UNIT_FILE" ]; then
     # A unit that was installed but never started has no runtime properties yet.
     EXEC_PATH=$(sed -n 's/^ExecStart=//p' "$UNIT_FILE" | head -n1 | awk '{print $1}')
 fi
+# A unit may WRAP the server in a shell: deploy/systemd/tunnelgate.service does, because the
+# panel listen address is resolved with a ${VAR:-default} chain systemd does not expand. Then
+# path= is /bin/sh and the virtualenv only appears in the argv part of the same value, so
+# without this fallback every install of the shipped unit looks like "not a virtualenv" and the
+# updater refuses to touch the very layout quick-install.sh and setup-server.sh produce.
+case "$EXEC_PATH" in
+    */.venv/bin/*) ;;
+    *)
+        EXEC_WRAPPED=$(printf '%s' "$EXEC_START" | sed -n 's#.*[ ;=]\([/][^ ;]*/\.venv/bin/[^ ;]*\).*#\1#p' | head -n1)
+        if [ -z "$EXEC_WRAPPED" ] && [ -n "$UNIT_FILE" ] && [ -r "$UNIT_FILE" ]; then
+            EXEC_WRAPPED=$(sed -n 's/^ExecStart=//p' "$UNIT_FILE" | head -n1 \
+                | sed -n 's#.*[ ;=]\([/][^ ;]*/\.venv/bin/[^ ;]*\).*#\1#p')
+        fi
+        [ -z "$EXEC_WRAPPED" ] || EXEC_PATH=$EXEC_WRAPPED
+        ;;
+esac
+
 [ -n "$EXEC_PATH" ] || die "cannot read ExecStart= from $SERVICE.service (unit: ${UNIT_FILE:-unknown}). Pass --install-dir DIR."
 
 case "$EXEC_PATH" in

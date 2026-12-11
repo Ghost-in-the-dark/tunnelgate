@@ -553,6 +553,70 @@ def _check_storage(settings: Settings, report: Report) -> None:
         report.ok("authorized_keys", "not created yet (written on the first router)")
 
 
+def _dropin_gateway_ports(body: str) -> str | None:
+    """The GatewayPorts value a drop-in file declares, lowercased, or None when absent.
+
+    Read from the FILE rather than from the effective config on purpose: this check is about
+    what the operator installed here, and an effective value would also pass for a host where
+    the directive lives somewhere else entirely. Comparing the setting against what the live
+    daemon will actually do is the separate check in _check_listen_addresses.
+    """
+    for line in body.splitlines():
+        text = line.split("#", 1)[0].strip()
+        if not text:
+            continue
+        key, _, value = text.partition(" ")
+        if key.strip().lower() == "gatewayports":
+            return value.strip().lower() or None
+    return None
+
+
+_DROPIN_FIX = (
+    "install -m 0644 deploy/sshd/tunnelgate.conf /etc/ssh/sshd_config.d/ && sshd -t && "
+    "systemctl reload ssh"
+)
+
+
+def _report_dropin(body: str, report: Report, where: str) -> None:
+    """Judge the installed sshd drop-in from its text alone.
+
+    Split out of _check_ssh so the verdicts can be exercised without writing to /etc: the
+    question here is what the FILE says, not what this host sshd would resolve, and those are
+    deliberately different checks - the live-daemon half is _check_listen_addresses.
+
+    Both GatewayPorts modes that can be correct are accepted. "yes" is not: it forces a
+    wildcard bind, which no permitlisten address can match, so every router forward would be
+    refused - and a listener that did bind would put every router LuCI on every interface. An
+    absent directive fails rather than quietly meaning no, because then the mode this host
+    runs in is a guess.
+    """
+    mode = _dropin_gateway_ports(body)
+    if "AllowTcpForwarding remote" not in body:
+        report.fail(
+            "sshd drop-in",
+            f"{where} does not say AllowTcpForwarding remote",
+            _DROPIN_FIX,
+        )
+    elif mode is None:
+        report.fail(
+            "sshd drop-in",
+            f"{where} has no GatewayPorts directive",
+            "sshd defaults to no, which is right for a loopback tunnel address - but say so "
+            "explicitly, so nobody has to guess which mode this host runs in",
+        )
+    elif mode == "yes":
+        report.fail(
+            "sshd drop-in",
+            f"{where} says GatewayPorts yes",
+            "yes forces a WILDCARD bind, which no permitlisten address matches, so every "
+            "router forward is refused - and a wildcard listener would put every router LuCI "
+            "on every interface. Use no (loopback listeners) or clientspecified (honour the "
+            "granted address)",
+        )
+    else:
+        report.ok("sshd drop-in", f"{where} (GatewayPorts {mode})")
+
+
 def _check_ssh(settings: Settings, report: Report) -> None:
     if _tcp_reachable(settings.ssh_host, settings.ssh_port):
         report.ok("sshd reachable", f"{settings.ssh_host}:{settings.ssh_port}")
@@ -565,23 +629,9 @@ def _check_ssh(settings: Settings, report: Report) -> None:
 
     dropin = Path("/etc/ssh/sshd_config.d/tunnelgate.conf")
     if _exists(dropin):
-        body = dropin.read_text(encoding="utf-8", errors="replace")
-        if "AllowTcpForwarding remote" in body and "GatewayPorts no" in body:
-            report.ok("sshd drop-in", str(dropin))
-        else:
-            report.fail(
-                "sshd drop-in",
-                f"{dropin} exists but lacks AllowTcpForwarding remote / GatewayPorts no",
-                "install -m 0644 deploy/sshd/tunnelgate.conf /etc/ssh/sshd_config.d/ && "
-                "sshd -t && systemctl reload ssh",
-            )
+        _report_dropin(dropin.read_text(encoding="utf-8", errors="replace"), report, str(dropin))
     else:
-        report.warn(
-            "sshd drop-in",
-            f"{dropin} missing",
-            "install -m 0644 deploy/sshd/tunnelgate.conf /etc/ssh/sshd_config.d/ && sshd -t "
-            "&& systemctl reload ssh",
-        )
+        report.warn("sshd drop-in", f"{dropin} missing", _DROPIN_FIX)
 
     ssh_user = settings.ssh_user
     user_known = False
@@ -782,14 +832,184 @@ def _check_ports(settings: Settings, report: Report) -> None:
             f"{console_free} free of {int(settings.console_port_max) - int(settings.console_port_min) + 1}",
         )
 
-    if settings.bind_address != "127.0.0.1":
+    _check_listen_addresses(settings, report)
+
+
+def _check_listen_addresses(settings: Settings, report: Report) -> None:
+    """Check the panel/tunnel address split, including the halves the app cannot enforce.
+
+    The dangerous state is not "the setting is not loopback" - that is a legitimate choice.
+    It is "the setting says one address and the listener came up on another", which happens
+    for two reasons that both look fine from the panel:
+
+      * sshd with GatewayPorts no DROPS a non-loopback PermitListen address and binds
+        127.0.0.1 instead (measured against OpenSSH 10.0p2). The panel then renders a
+        permitlisten the operator believes is the LAN address, the proxy points at it, and
+        nothing listens there - every router 502s with no error anywhere.
+      * uvicorn treats an empty --host as the wildcard, so a launcher that passes the
+        variable through without a fallback publishes the panel to every interface.
+
+    So this check reads the LIVE sshd when it can, and compares what the drop-in says it is
+    going to do with what the setting asks for.
+    """
+    tunnel_addr = settings.tunnel_listen_address
+    panel_addr = settings.panel_listen_address
+
+    if settings.bind_address != "127.0.0.1" and not (
+        settings.tunnel_bind_address or settings.panel_bind_address
+    ):
         report.warn(
             "tunnel bind address",
-            f"TUNNELGATE_BIND_ADDRESS={settings.bind_address} (not loopback)",
-            "the tunnel listeners must stay on loopback; nginx is the only public listener",
+            f"TUNNELGATE_BIND_ADDRESS={settings.bind_address} (not loopback, used for both)",
+            "TUNNELGATE_BIND_ADDRESS is the deprecated single-address knob: it moves the panel "
+            "AND the tunnel listeners. Set TUNNELGATE_PANEL_BIND_ADDRESS and "
+            "TUNNELGATE_TUNNEL_BIND_ADDRESS to choose them separately, and read "
+            "docs/CONFIGURATION.md before pointing either one off loopback",
+        )
+    elif settings.bind_address != "127.0.0.1":
+        report.ok(
+            "tunnel bind address",
+            f"legacy TUNNELGATE_BIND_ADDRESS={settings.bind_address} is overridden by the "
+            "split settings",
+        )
+
+    report.ok("panel listener", panel_addr)
+    _check_panel_proxy_trust(settings, report, panel_addr)
+
+    if tunnel_addr == "127.0.0.1":
+        report.ok("tunnel listener", "127.0.0.1")
+        return
+
+    gateway_ports = _sshd_gateway_ports()
+    if gateway_ports is None:
+        report.warn(
+            "tunnel listener",
+            f"{tunnel_addr} (GatewayPorts state unknown)",
+            "sshd -T could not be run, so the panel cannot tell whether a non-loopback "
+            "listener will actually bind there. Run this as root, or check the drop-in: it "
+            "must say GatewayPorts clientspecified",
+        )
+        return
+
+    if gateway_ports != "clientspecified":
+        report.fail(
+            "tunnel listener",
+            f"TUNNELGATE_TUNNEL_BIND_ADDRESS={tunnel_addr} but sshd reports "
+            f"GatewayPorts={gateway_ports}",
+            "sshd will discard the requested address and bind 127.0.0.1 instead, so nothing "
+            "will answer on the address the proxy points at. Set GatewayPorts "
+            "clientspecified in /etc/ssh/sshd_config.d/tunnelgate.conf, sshd -t, reload ssh - "
+            "and then open the tunnel port range in the firewall, because those listeners are "
+            "no longer loopback-only",
         )
     else:
-        report.ok("tunnel bind address", "127.0.0.1")
+        report.ok(
+            "tunnel listener",
+            f"{tunnel_addr} (GatewayPorts clientspecified, so the listeners bind there)",
+        )
+        report.warn(
+            "tunnel firewall",
+            f"tunnel ports {settings.port_min}..{settings.port_max} are reachable on {tunnel_addr}",
+            "with a non-loopback tunnel address the old rule no longer holds: allow the port "
+            "range from exactly the networks that must reach LuCI, and nothing else",
+        )
+
+    _check_installed_routers(settings, report)
+
+
+def _check_panel_proxy_trust(settings: Settings, report: Report, panel_addr: str) -> None:
+    """A non-loopback panel address changes who the proxy looks like, and nobody notices.
+
+    A reverse proxy on this host that dials the panel at the address the panel actually binds
+    connects FROM that address - the kernel sources a local connection from the address being
+    dialled - so the socket peer is no longer 127.0.0.1. The panel widens its own trust list
+    for this (Settings.proxy_trust_entries), but uvicorn keeps a SECOND list of its own, and
+    the launcher is what passes it. The shipped unit and the docker entrypoint derive that
+    flag from the same address, so the default deployment is correct by construction; a
+    launcher somebody wrote by hand is the case this check exists for, because the only
+    symptom is that every client shares one rate-limit bucket and every audit row names the
+    panel itself.
+    """
+    if panel_addr in ("127.0.0.1", "::1"):
+        report.ok("proxy trust", "panel is on loopback, so the proxy is loopback too")
+        return
+    trusted = settings.proxy_trust_entries
+    report.warn(
+        "proxy trust",
+        f"panel binds {panel_addr}, which is now trusted as a proxy peer ({len(trusted)} entries)",
+        f"the panel adds {panel_addr} to TUNNELGATE_TRUSTED_PROXIES automatically, because a "
+        "proxy on this host dialling that address connects FROM it. uvicorn has a separate "
+        "list: make sure the launcher passes --forwarded-allow-ips with the same address "
+        "(the shipped ExecStart and docker entrypoint derive it; a hand-written command line "
+        "may still say 127.0.0.1 only). If the panel is reachable from other hosts and no "
+        "proxy sits in front of it, close the port instead - anything that reaches it "
+        "directly would be believed",
+    )
+
+
+def _check_installed_routers(settings: Settings, report: Report) -> None:
+    """Name the routers still asking for the address this panel has moved away from.
+
+    The app renders the key line from the setting, but the ROUTER persists the address the
+    exchange handed it and keeps sending it in its -R for as long as the installed config
+    lives. Moving the setting therefore re-grants every permitlisten while a fielded router
+    still asks for the old address, and sshd answers "remote port forwarding failed for
+    listen port" - a message that appears only in the agent log on the router. The panel
+    knows which rows were last handed a different address, so it can name them instead of
+    leaving the operator to find out one router at a time.
+    """
+    if settings.tunnel_listen_address == "127.0.0.1":
+        return
+    try:
+        from sqlalchemy import select
+
+        from .db import session_scope
+        from .models import STATUS_PENDING, Router
+
+        with session_scope() as db:
+            stale = (
+                db.execute(
+                    select(Router.slug)
+                    .where(Router.public_key.is_not(None))
+                    .where(Router.status != STATUS_PENDING)
+                    .where(Router.bind_address.is_not(None))
+                    .where(Router.bind_address != settings.tunnel_listen_address)
+                    .order_by(Router.slug)
+                )
+                .scalars()
+                .all()
+            )
+    except Exception as exc:  # a doctor check must report, never crash the run
+        report.warn("installed routers", f"could not be read ({exc})")
+        return
+    if not stale:
+        report.ok("installed routers", "every installed router was handed this address")
+        return
+    shown = ", ".join(stale[:8]) + (f" and {len(stale) - 8} more" if len(stale) > 8 else "")
+    report.warn(
+        "installed routers",
+        f"{len(stale)} still ask for another address: {shown}",
+        "each of those keeps its old bind address until it is reinstalled: mint a fresh "
+        "command with rotate-key and run it on the router. Until then sshd refuses its -R "
+        "with 'remote port forwarding failed for listen port'",
+    )
+
+
+def _sshd_gateway_ports() -> str | None:
+    """sshd's EFFECTIVE GatewayPorts value, or None when it cannot be determined."""
+    try:
+        result = subprocess.run(
+            ["sshd", "-T"], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        if key.strip().lower() == "gatewayports":
+            return value.strip().lower() or None
+    return None
 
 
 def _nginx_modules(nginx: str) -> str | None:
@@ -1425,7 +1645,7 @@ def cmd_seed_demo(args: argparse.Namespace) -> int:
                 # A non-pending router needs a port, otherwise the proxy renderer has
                 # nothing to point nginx at and the demo vhost never appears.
                 router.remote_port = ports_service.allocate_port(db) if not args.no_ports else None
-                router.bind_address = settings.bind_address
+                router.bind_address = settings.tunnel_listen_address
                 db.add(router)
                 db.flush()
                 db.add(

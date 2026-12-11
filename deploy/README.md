@@ -23,7 +23,7 @@ remains the source of truth if you want to do it by hand or on another distro.
 | `deploy/nginx/tunnelgate.conf` | `/etc/nginx/sites-available/` + symlink in `sites-enabled/` | panel vhost, console vhost, port-80 ACME/redirect, and the `include` of the generated router vhosts |
 | `deploy/nginx/router-vhost.conf.template` | nowhere | human-readable copy of the per-router server block that `app/services/proxy.py` renders. `tests/test_proxy.py` keeps the two in step, so it is documentation with a test attached |
 | `deploy/sshd/tunnelgate.conf` | `/etc/ssh/sshd_config.d/` | the `Match` block that restricts the `tunnelgate` user to reverse forwards on the port pool |
-| `deploy/systemd/tunnelgate.service` | `/etc/systemd/system/` | the panel, unprivileged, `127.0.0.1:8080` |
+| `deploy/systemd/tunnelgate.service` | `/etc/systemd/system/` | the panel, unprivileged, `127.0.0.1:8080` unless `TUNNELGATE_PANEL_BIND_ADDRESS` says otherwise |
 | `deploy/systemd/tunnelgate-nginx-reload.path` | `/etc/systemd/system/` | root-owned watcher: fires when the panel rewrites `routes.conf` and runs `nginx -t && nginx -s reload` |
 | `deploy/systemd/tunnelgate-nginx-reload.service` | `/etc/systemd/system/` | the oneshot the `.path` unit starts |
 | `deploy/caddy/Caddyfile` | `/etc/caddy/Caddyfile` | alternative to the nginx vhosts, for a host that runs Caddy instead |
@@ -68,17 +68,24 @@ Public, because nginx listens on a real interface:
 * `80/tcp` - ACME HTTP-01 fallback and the redirect to HTTPS
 * `443/tcp` - the panel, the console and every router vhost
 
-**Never public**, because sshd creates them on `127.0.0.1` for the `tunnelgate` user:
+**Not public by default**, because sshd creates the tunnel listeners on `127.0.0.1` for the
+`tunnelgate` user (the console pool is always on `127.0.0.1`):
 
 * `20000-25000` - each router's LuCI, reachable only through its authenticated vhost
 * `25001-30000` - each router's console SSH, consumed by the panel's terminal
 
 `scripts/setup-server.sh` opens only 22/80/443 in ufw, and the shipped `tunnelgate.conf`
 listens on 443 only. If you publish either pool you bypass the panel completely: a raw
-`http://host:20001` would be an unauthenticated LuCI. Verify with:
+`http://host:20001` would be an unauthenticated LuCI.
+
+The tunnel pool follows `TUNNELGATE_TUNNEL_BIND_ADDRESS`. Off loopback it is reachable on that
+interface, which is a two-part change: sshd must run `GatewayPorts clientspecified` (with
+`GatewayPorts no` it discards the address and binds `127.0.0.1` anyway), and the range then needs
+a firewall rule. See `docs/CONFIGURATION.md` Trap 11. Verify what actually bound, rather than
+what the file says:
 
 ```sh
-ss -ltnp | grep -E ':(2[0-9]{4})'    # every socket must show 127.0.0.1
+ss -ltnp | grep -E ':(2[0-9]{4})'    # 127.0.0.1 unless you moved the tunnel address
 ```
 
 ---
@@ -101,9 +108,11 @@ same paths, overridable with `TUNNELGATE_TLS_CERT` / `TUNNELGATE_TLS_KEY`.
 ## Container path
 
 `docker-compose.yml` runs the panel and nginx with `network_mode: host`. This is not a
-shortcut: the panel's whole job is to reach the loopback listeners the **host** sshd created and
-to write the `authorized_keys` the **host** sshd reads. In a bridge network those are invisible,
-and publishing the 20000-25000 range instead would expose every router's LuCI on `0.0.0.0`.
+shortcut: the panel's whole job is to reach the listeners the **host** sshd created and to write
+the `authorized_keys` the **host** sshd reads. Those listeners are on `127.0.0.1` by default,
+and a container on a bridge network cannot reach the host's loopback even then - in a bridge
+network they are invisible, and publishing the 20000-25000 range instead would expose every
+router's LuCI on `0.0.0.0`.
 
 Prerequisites are listed at the top of `docker-compose.yml`. Note the ownership requirement:
 the data directory must be `10001:10001`, because the image runs as a fixed unprivileged UID.

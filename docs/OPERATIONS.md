@@ -7,9 +7,9 @@ Installation is in `docs/INSTALL_SERVER.md`; the model behind it is in `docs/ARC
 
 | Component | Process | Listen | Persistence |
 |---|---|---|---|
-| Panel API + SPA | `tunnelgate` (uvicorn) | `127.0.0.1:8080` | SQLite `/var/lib/tunnelgate/tunnelgate.db` |
+| Panel API + SPA | `tunnelgate` (uvicorn) | `127.0.0.1:8080`, or `TUNNELGATE_PANEL_BIND_ADDRESS` | SQLite `/var/lib/tunnelgate/tunnelgate.db` |
 | sshd (tunnel user) | `ssh` | `0.0.0.0:22` | `/var/lib/tunnelgate/.ssh/authorized_keys` |
-| Reverse listeners | owned by **sshd**, not the panel | `127.0.0.1:20000-30000` | - |
+| Reverse listeners | owned by **sshd**, not the panel | `127.0.0.1:20000-30000`; tunnel ports on `TUNNELGATE_TUNNEL_BIND_ADDRESS`, console ports always loopback | - |
 | nginx | `nginx` | `0.0.0.0:80,443` | `/etc/nginx/...`, `routes.conf` |
 | Router side | `tunnelgate` procd service | outbound ssh | `/etc/config/tunnelgate` |
 
@@ -20,6 +20,13 @@ Two consequences that explain most operational surprises:
    Restarting *sshd* does drop them (routers reconnect within ~10 s).
 2. **The panel is a supervisor, not a data plane.** It observes, audits and issues credentials.
    If it is down, tunnels keep forwarding; nobody can *log in* to reach them.
+
+The two listen addresses are separate settings. The panel socket follows
+`TUNNELGATE_PANEL_BIND_ADDRESS` and the tunnel listeners follow
+`TUNNELGATE_TUNNEL_BIND_ADDRESS`; both fall back to the deprecated
+`TUNNELGATE_BIND_ADDRESS` and then to `127.0.0.1`. Read the actual value with `ss -ltn` rather
+than from the env file - a tunnel address that sshd discarded still shows a listener, just on
+`127.0.0.1` (see `docs/CONFIGURATION.md` Trap 11).
 
 ## 2. Health and status
 
@@ -56,7 +63,9 @@ means a typo in the env file, and the panel silently used the default.
 ### What "online" means
 
 `online` requires **both**: a listening port in the router's `tunnel_port` observed by the
-monitor, **and** a successful HTTP health check against `127.0.0.1:<port>` (LuCI answering).
+monitor, **and** a successful HTTP health check against `<tunnel_dial_address>:<port>` (LuCI
+answering). The dial address is the tunnel listen address, with a wildcard such as `0.0.0.0`
+folded back to `127.0.0.1` - a wildcard is something to bind, not something to dial.
 A bare listen socket with nothing behind it shows as not online, because that is what a
 half-broken router looks like and it is exactly the case where the operator needs to see
 trouble rather than a green dot.
@@ -64,7 +73,7 @@ trouble rather than a green dot.
 The monitor loop (`TUNNELGATE_TUNNEL_POLL_SECONDS`, default 5 s):
 
 1. lists listening sockets (`ss -ltnH`), maps ports to routers;
-2. for each router with a listener, does `GET http://127.0.0.1:<port><health_path>`;
+2. for each router with a listener, does `GET http://<tunnel_dial_address>:<port><health_path>`;
 3. writes `router_runtime` (tunnel_present, health_ok, tunnel_pid, observed_at);
 4. updates `status` + `last_seen_at`/`online_since` and clears `offline` when the tunnel returns;
 5. touches the reverse proxy when the set of *routers* changed (not on every poll).
@@ -136,6 +145,7 @@ back to it from the UI.
 | Wizard stuck on "Waiting for connection" | router never ran the script, or cannot reach the VPS on 22 | router: `logread \| grep tunnelgate`; VPS: `journalctl -u ssh` | rerun the installer; check outbound SSH |
 | Wizard reaches "Connected" then "offline" | tunnel up but LuCI not answering | `ss -ltnp \| grep <port>`; on the router `/etc/init.d/uhttpd status` | start/reconfigure `uhttpd` |
 | `502 Bad Gateway` on the router vhost | listener exists, nothing behind it (router rebooted) or the port is stale | `ss -ltnH \| grep <port>` | restart the tunnel service on the router |
+| Router log: `remote port forwarding failed for listen port <port>`, panel shows the router offline | the router asks for a bind address the key line no longer grants - `TUNNELGATE_TUNNEL_BIND_ADDRESS` was moved and the router was not reinstalled, or sshd dropped the address because `GatewayPorts` is still `no` | `app.cli doctor` under "tunnel listener" and "installed routers"; `sshd -T \| grep -i gatewayports`; on the router `logread \| grep forward` | set `GatewayPorts clientspecified` in the sshd drop-in (then `sshd -t`, reload), then `rotate-key` and reinstall each router doctor named - see `docs/CONFIGURATION.md` Trap 11 |
 | `403` from nginx on a router vhost | `/__tg/auth` denied: no session, or the router id in the vhost does not match | `journalctl -u tunnelgate \| grep __tg`; `nginx -T \| grep -A3 <slug>` | log in again; regenerate routes |
 | Router vhost missing after adding a router | proxy sync failed (nginx config error) | `nginx -t`; `grep <slug> /etc/nginx/tunnelgate/routes.conf` | fix `nginx -t` output, then `systemctl reload tunnelgate` |
 | Console: "console_not_ready" | key created but the router has not picked it up (heartbeat not yet in), or the router is offline | panel `GET .../console` `state`; router heartbeat log | wait one heartbeat (60 s), or restart the tunnel service |

@@ -361,6 +361,13 @@ Only SSH, HTTP and HTTPS are public. The tunnel port range (20000-25000) and the
 (25001-30000) are **never** opened - the listeners are created on `127.0.0.1` by sshd and are
 not reachable from outside by design.
 
+That last sentence holds because the tunnel listeners default to loopback. If you set
+`TUNNELGATE_TUNNEL_BIND_ADDRESS` to a LAN address the listeners bind there instead, they become
+reachable from that network, and the rule below has to be replaced by one that allows the range
+from the networks that actually need LuCI - see §4 below and
+[docs/CONFIGURATION.md](CONFIGURATION.md) Trap 11. Leaving the address at loopback is the
+supported default and needs no rule at all.
+
 ```bash
 ufw default deny incoming
 ufw default allow outgoing
@@ -505,7 +512,24 @@ Match User tunnelgate
 ```
 
 `AllowTcpForwarding remote` is what lets `ssh -R` work while `-L` stays impossible.
-`GatewayPorts no` keeps every listener on loopback even if a key asked otherwise.
+`GatewayPorts no` keeps every listener on loopback even if a key asked otherwise: sshd
+**discards** a non-loopback `permitlisten=` address and binds `127.0.0.1` in its place, with no
+error anywhere.
+
+Moving the tunnel listeners off loopback is the one reason to change that line. Replace it with
+`GatewayPorts clientspecified`, which binds exactly the address the key line was granted and
+refuses any other address the client asks for - nothing is widened - and then set
+`TUNNELGATE_TUNNEL_BIND_ADDRESS` in the panel's environment and open the tunnel port range in
+the firewall. Either half alone does nothing useful: without the sshd change the address is
+dropped, and without the environment change sshd is merely permitted to do what it already does.
+[docs/CONFIGURATION.md](CONFIGURATION.md) Trap 11 has the procedure and the failure modes, and
+`app.cli doctor` fails "tunnel listener" while a non-loopback address disagrees with what
+`sshd -T` reports, and - once the two agree - warns under "installed routers" about every router
+that was installed under the previous address and still asks for it.
+
+Note that `app.cli doctor`'s "sshd drop-in" check looks for this file's literal
+`GatewayPorts no`, so a drop-in rewritten to `clientspecified` has to be verified with
+`sshd -T` rather than that line.
 
 **Validate before reloading.** A syntax error in a `Match` block can lock you out:
 
@@ -575,6 +599,17 @@ TUNNELGATE_ROUTE_MODE=subdomain
 # TUNNELGATE_GATEWAY_HOST=gate.panel.example.com
 TUNNELGATE_COOKIE_SECURE=true
 # Leave COOKIE_DOMAIN unset - see "Do not widen the session cookie" below.
+
+# --- listen sockets ---
+# Two processes listen on this host and they answer to different addresses. uvicorn binds the
+# panel (the socket your TLS terminator dials); sshd binds the reverse tunnel ports. Both are
+# unset here, which resolves to 127.0.0.1: the TLS terminator runs on this host, so nothing else
+# needs to reach either socket. Set them only to split the two, and read docs/CONFIGURATION.md
+# "Listen sockets" and Trap 11 first - the app never opens either socket, the launcher does.
+# TUNNELGATE_PANEL_BIND_ADDRESS=
+# TUNNELGATE_TUNNEL_BIND_ADDRESS=
+# Deprecated single-address fallback for the two above. Leave unset on a current install.
+# TUNNELGATE_BIND_ADDRESS=127.0.0.1
 
 # --- storage ---
 TUNNELGATE_DB_URL=sqlite:////var/lib/tunnelgate/tunnelgate.db
@@ -702,8 +737,14 @@ systemctl status tunnelgate --no-pager
 curl -fsS http://127.0.0.1:8080/api/v1/health
 ```
 
-The unit runs as `tunnelgate`, binds `127.0.0.1:8080`, and needs write access to the data
-directory, the routes file and `authorized_keys`. It restarts on failure with a 2 s backoff.
+The unit runs as `tunnelgate`, binds `127.0.0.1:8080` by default, and needs write access to the
+data directory, the routes file and `authorized_keys`. It restarts on failure with a 2 s backoff.
+Its `ExecStart` resolves the panel address as `TUNNELGATE_PANEL_BIND_ADDRESS`, then the
+deprecated `TUNNELGATE_BIND_ADDRESS`, then `127.0.0.1` - the chain is spelled out in `/bin/sh`
+because systemd does not expand `${VAR:-default}` and an empty `--host` would hand uvicorn the
+wildcard, publishing the panel on every interface. Put a non-loopback address in
+`TUNNELGATE_PANEL_BIND_ADDRESS` and the unit follows it; the tunnel listeners are a separate
+setting and do not move with it.
 
 ---
 
@@ -908,13 +949,25 @@ TUNNELGATE_FORWARDED_ALLOW_HOPS=1
 ```
 
 and widen uvicorn's list in the unit. The panel must also stop binding loopback - otherwise
-nginx on the other host cannot reach it at all:
+nginx on the other host cannot reach it at all. Set the address in the env file rather than
+editing `ExecStart`; the shipped unit already expands it, and the fallback chain keeps the
+value from ever arriving empty:
+
+```bash
+# /etc/tunnelgate.env
+TUNNELGATE_PANEL_BIND_ADDRESS=10.20.30.41
+```
 
 ```ini
-ExecStart=/opt/tunnelgate/.venv/bin/uvicorn app.main:app \
-  --host 10.20.30.41 --port 8080 \
-  --proxy-headers --forwarded-allow-ips 127.0.0.1,10.20.30.40
+# the shipped ExecStart, unchanged - widen only the forwarded-allow-ips list here
+ExecStart=/bin/sh -c 'exec /opt/tunnelgate/.venv/bin/uvicorn app.main:app \
+  --host "${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}" --port 8080 \
+  --proxy-headers --forwarded-allow-ips 127.0.0.1,10.20.30.40'
 ```
+
+This setting moves the panel socket only. The tunnel listeners answer to
+`TUNNELGATE_TUNNEL_BIND_ADDRESS` and stay where they were, which is usually what a remote proxy
+wants: the proxy reaches the panel over the LAN, the tunnels keep their own address.
 
 Binding a LAN address makes the panel reachable from that network, so the firewall must limit
 8080 to the proxy. If you would rather keep it loopback-only, run the proxy on the same host
@@ -1087,7 +1140,7 @@ as written the first time.
 | 2 | Create a router named "Office AP" | wizard step 2; note the slug it picks |
 | 3 | Advance to the copy-command step | the block carries the single-use token as its basic-auth username and nothing else - no key, no port |
 | 4 | Run the command on the router (`docs/INSTALL_ROUTER.md`) | the wizard goes Waiting → Connected → Done within a minute |
-| 5 | `ss -ltnH \| grep <port>` on the panel | one listener on `127.0.0.1:<port>`, nothing on `0.0.0.0` |
+| 5 | `ss -ltnH \| grep <port>` on the panel | one listener on the configured tunnel address (default `127.0.0.1:<port>`), nothing on `0.0.0.0`. If you set `TUNNELGATE_TUNNEL_BIND_ADDRESS` and the listener is still on `127.0.0.1`, sshd is dropping it - `docs/CONFIGURATION.md` Trap 11 |
 | 6 | Click **Open LuCI** | you land in LuCI at `https://office-ap.panel.example.com/` and every page, stylesheet and XHR works (no 404s in the browser console) |
 | 7 | Press the console button, run `uci show system` | a prompt and real output; the router's shell, not the panel's |
 | 8 | Close the console, then open Settings → Audit | rows for `auth.login`, `router.create`, `bootstrap.exchange`, `luci.open`, `console.open`, `console.close` |
@@ -1214,10 +1267,10 @@ online reconnect within one retry interval.
 
 ## Appendix - environment variables
 
-`app/config.py` defines 63 settings; every one is settable as
+`app/config.py` defines 65 settings; every one is settable as
 `TUNNELGATE_<UPPER_SNAKE_NAME>` (plus `TUNNELGATE_ENV_FILE`, which points pydantic at a
 different env file). `docs/CONFIGURATION.md` is the full reference: every setting, its default,
-and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 63 keys - the
+and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 65 keys - the
 ones a normal install sets are active, the rest are commented at their defaults.
 
 Two things are worth knowing before you touch any of them:
@@ -1261,7 +1314,9 @@ The values you are most likely to touch:
 | `TUNNELGATE_SSHD_RELOAD_COMMAND` | empty | Run after `authorized_keys` changes. `authorized_keys` is re-read on the next authentication, so a reload is not needed for new keys to work |
 | `TUNNELGATE_PORT_MIN` / `TUNNELGATE_PORT_MAX` | `20000` / `25000` | LuCI tunnel port pool |
 | `TUNNELGATE_CONSOLE_PORT_MIN` / `TUNNELGATE_CONSOLE_PORT_MAX` | `25001` / `30000` | Console port pool |
-| `TUNNELGATE_BIND_ADDRESS` | `127.0.0.1` | Address the panel's uvicorn socket is expected on. Keep it loopback |
+| `TUNNELGATE_PANEL_BIND_ADDRESS` | unset (= `BIND_ADDRESS`, then `127.0.0.1`) | Address the panel's uvicorn socket binds. The launcher resolves the chain; the app never opens the socket itself |
+| `TUNNELGATE_TUNNEL_BIND_ADDRESS` | unset (= `BIND_ADDRESS`, then `127.0.0.1`) | Address the sshd reverse listeners bind: rendered into every router's `permitlisten=` and into the generated vhosts' `proxy_pass`. Off loopback is a two-part change - see `docs/CONFIGURATION.md` Trap 11 |
+| `TUNNELGATE_BIND_ADDRESS` | `127.0.0.1` | **Deprecated** single address that both settings used to share; still the fallback for both, so an old env file keeps working |
 | `TUNNELGATE_ROUTER_HTTP_PORT` | `80` | Port LuCI answers on **the router**, dialled through the tunnel |
 | `TUNNELGATE_BOOTSTRAP_TTL_MINUTES` | `15` | Lifetime of a bootstrap token; the router installers are its only consumers |
 | `TUNNELGATE_TUNNEL_POLL_SECONDS` | `5` | How often the monitor re-reads forward state |

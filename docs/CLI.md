@@ -251,10 +251,18 @@ Fix: `apt-get install -y iproute2`.
 
 - **sshd reachable**: a real TCP connect to `TUNNELGATE_SSH_HOST`:`TUNNELGATE_SSH_PORT`.
   Failure: nothing can be installed, because the routers tunnel in here.
-- **sshd drop-in**: `/etc/ssh/sshd_config.d/tunnelgate.conf` must contain both
-  `AllowTcpForwarding remote` and `GatewayPorts no`. Present but wrong is a **failure**;
+- **sshd drop-in**: `/etc/ssh/sshd_config.d/tunnelgate.conf` must contain
+  `AllowTcpForwarding remote` and a `GatewayPorts` directive. Present but wrong is a **failure**;
   absent is a warning. The fix line is the `install -m 0644 deploy/sshd/tunnelgate.conf ...
   && sshd -t && systemctl reload ssh` sequence.
+  Either `no` (loopback listeners, the shipped default) or `clientspecified` (honour the address
+  each key line was granted, needed for a non-loopback tunnel address) is accepted, because both
+  are correct for their own configuration. `yes` is a **failure**: it forces a wildcard bind that
+  no `permitlisten` address matches, so every router's forward is refused - and a wildcard
+  listener would put every router's LuCI on every interface. A file with no `GatewayPorts` line
+  at all also fails, so the mode this host runs in is never a guess.
+  This check reads the file. Whether the configured tunnel address and the live daemon agree is
+  the next check - `_check_listen_addresses` - which runs `sshd -T`.
 - **ssh user**: the `TUNNELGATE_SSH_USER` account must exist (`pwd.getpwnam`). Missing is a
   warning with the `useradd --system` line, because the panel can still serve the UI.
 
@@ -290,14 +298,62 @@ Two behaviours worth knowing:
   308 -> 401 -> 302 loop that locks the operator out. Slugs are immutable and follow the
   router name at creation, so the fix is to re-create the router under another name.
 
-#### `_check_ports` - "tunnel ports", "console ports", "tunnel bind address"
+#### `_check_ports` - "tunnel ports", "console ports"
 
 - **tunnel ports**: free ports out of `TUNNELGATE_PORT_MIN..MAX`. Zero free is a **failure**
   ("delete stale routers, or widen the range"); under 10% free is a warning.
 - **console ports**: the console pool must not overlap the tunnel pool at all - an overlap
   hands one port to two listeners, so it is a failure, not a warning.
-- **tunnel bind address**: `TUNNELGATE_BIND_ADDRESS` must be `127.0.0.1`; anything else is a
-  warning. The tunnel listeners stay on loopback and nginx is the only public listener.
+
+#### `_check_listen_addresses` - "tunnel bind address", "panel listener", "proxy trust", "tunnel listener", "tunnel firewall", "installed routers"
+
+Runs after the port checks and covers the halves the app cannot enforce itself.
+
+**tunnel bind address**: warns when the deprecated `TUNNELGATE_BIND_ADDRESS` is off loopback
+*and* neither split setting is set, because that one value moves the panel and the tunnel
+listeners together. Set `TUNNELGATE_PANEL_BIND_ADDRESS` and
+`TUNNELGATE_TUNNEL_BIND_ADDRESS` to choose them separately; when they override it, the legacy
+value is reported as overridden.
+
+It always reports the resolved **panel listener** (the address the launcher was supposed to hand
+uvicorn), and then **proxy trust**, which is the panel listener's second consequence. With the
+panel on loopback the check is `OK` and says so. With the panel on any other address it is a
+**warning**: a reverse proxy on the same host that dials that address connects *from* it - the
+kernel sources a local connection from the address it dials - so the socket peer is no longer
+`127.0.0.1`, and a loopback-only trust list would make both uvicorn and the app ignore every
+`X-Forwarded-For` they are sent. The app widens its own list automatically
+(`Settings.proxy_trust_entries`); uvicorn keeps a separate one (`--forwarded-allow-ips`), which
+only the launcher can pass. The shipped unit and the docker entrypoint derive it from the same
+address, so the warning is aimed at a hand-written command line - where the only symptom would be
+one login bucket for the whole internet and the panel's own address in every audit row. A
+wildcard panel address is not loopback and warns too, and a directly reachable panel with no proxy
+should be closed instead of trusted.
+
+For the tunnel listener it compares the setting with what `sshd -T` reports:
+
+- Both at `127.0.0.1` - `OK tunnel listener 127.0.0.1`, and the check stops there.
+- Non-loopback address, sshd unreadable - a **warning**: the panel cannot tell whether the
+  listener will actually bind there.
+- Non-loopback address and the effective `GatewayPorts` is anything but `clientspecified` -
+  a **failure**. sshd silently discards the requested address and binds `127.0.0.1`, so nothing
+  answers where the proxy points. The fix names both halves, plus the firewall rule.
+- Non-loopback address with `clientspecified` - `OK` for the listener, then a **warning** under
+  "tunnel firewall" that the port range is now reachable on that interface and needs a rule.
+
+With a non-loopback tunnel address the check then continues into **installed routers**, because
+the panel and the router each hold half of the address. The panel renders every `permitlisten=`
+from the setting; a fielded router keeps the address its exchange handed it, in its own UCI, and
+keeps sending that in every `-R` until it is reinstalled. So a router installed before the setting
+moved is refused the moment `authorized_keys` is next re-rendered - any exchange, `rotate-key` or
+deletion - and the only symptom is `remote port forwarding failed for listen port` in the
+router's own log. The check names the rows instead: `OK installed routers` when every installed
+router was handed the address now in force, otherwise a **warning** listing up to eight slugs
+(and a count when there are more) with the fix - mint a fresh command with `rotate-key` and run it
+on the router. Treat the list as the checklist for moving a fleet; the panel cannot observe what
+a router is really asking for, only the address it was last handed.
+
+The mechanism behind the failure is in [docs/SECURITY.md](SECURITY.md) "When the tunnel address is
+not loopback"; the procedure is [docs/CONFIGURATION.md](CONFIGURATION.md) Trap 11.
 
 #### `_check_proxy` - "proxy driver", "routes dir", "nginx", "reload command" (+ path-mode extras)
 

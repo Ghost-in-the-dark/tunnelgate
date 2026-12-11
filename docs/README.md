@@ -58,7 +58,8 @@ forward-only listeners: one feeding the router's own `127.0.0.1:80` (LuCI) and o
 `127.0.0.1:22` (the console).
 
 **2. The key can do one thing.** It carries `permitlisten="127.0.0.1:<port>"` for exactly those two
-ports plus `no-pty,command="/bin/false",no-agent-forwarding`. There is no shell in it and no `-L`,
+ports - the address is a setting, `127.0.0.1` on every default install - plus
+`no-pty,command="/bin/false",no-agent-forwarding`. There is no shell in it and no `-L`,
 and a second sshd `Match` block enforces the same limits server-side. The private half exists only
 inside the exchange response and is never stored. (The obvious `restrict` prefix **breaks**
 `permitlisten` - see [SECURITY.md §3](SECURITY.md).)

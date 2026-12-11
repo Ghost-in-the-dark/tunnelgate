@@ -29,6 +29,8 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
+from .config import bracket_address
+
 SCRYPT_N = 2**14
 SCRYPT_R = 8
 SCRYPT_P = 1
@@ -189,7 +191,7 @@ def authorized_key_line(
     Why not `restrict`: the `restrict` keyword implies `disable-forwarding`, and
     `permitlisten` is evaluated *after* that blanket denial, so a line containing both
     makes every remote forward fail ("remote port forwarding failed for listen port N",
-    reproduced against OpenSSH 10.2). We therefore spell the restrictions out and add one
+    reproduced against OpenSSH 10.0p2). We therefore spell the restrictions out and add one
     `permitlisten` per allocated port (the tunnel port and, when the web console is
     enabled, the console port).
 
@@ -200,7 +202,7 @@ def authorized_key_line(
     accepts `none` in sshd_config but NOT as a key option - a line containing
     `permitopen="none"` is rejected wholesale with "bad key options: invalid permission
     port", which silently breaks authentication for every router (reproduced against
-    OpenSSH 10.0p2/10.2). Port 1 on loopback has no listener and is not a LuCI endpoint, so
+    OpenSSH 10.0p2). Port 1 on loopback has no listener and is not a LuCI endpoint, so
     permitting it keeps the key unusable for pivoting while staying parseable by sshd.
     """
     if isinstance(ports, int):
@@ -219,8 +221,12 @@ def authorized_key_line(
         # unusable while staying parseable.
         'permitopen="127.0.0.1:1"',
     ]
+    # An IPv6 listener address has to be bracketed or sshd rejects the WHOLE line, and the
+    # only symptom is "Permission denied (publickey)" for every router at once. bracket_address
+    # is the one place that decision is made, so security.py and services/keys.py cannot drift.
+    listen = bracket_address(bind_address)
     for p in ports:
-        opts.append(f'permitlisten="{bind_address}:{int(p)}"')
+        opts.append(f'permitlisten="{listen}:{int(p)}"')
     if extra_options:
         opts.append(extra_options)
     key = public_line.strip()

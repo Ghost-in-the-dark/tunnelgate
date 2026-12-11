@@ -55,6 +55,8 @@ async def panel_config(db: DbSession, user: CurrentUser, settings: SettingsDep) 
         agent_url=endpoint.url if endpoint else agent_endpoint.agent_url(db, settings),
         agent_endpoint=(AgentEndpointOut(**endpoint.as_dict()) if endpoint is not None else None),
         agent_endpoint_testable=endpoint is not None,
+        panel_listen_address=settings.panel_listen_address,
+        tunnel_listen_address=settings.tunnel_listen_address,
     )
 
 

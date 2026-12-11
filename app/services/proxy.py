@@ -42,7 +42,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from ..config import get_settings, utcnow
+from ..config import bracket_address, get_settings, utcnow
 
 log = logging.getLogger("tunnelgate.proxy")
 
@@ -102,7 +102,12 @@ def load_routes(db) -> list[RouteSpec]:
             router_id=str(router.id),
             slug=str(router.slug),
             port=int(router.remote_port),
-            bind_address=(router.bind_address or get_settings().bind_address or "127.0.0.1"),
+            # Bracketed here, once, because every consumer of this field splices it straight
+            # into a "host:port" pair: nginx proxy_pass, the Caddy dial target and the comments
+            # that document them. An unbracketed IPv6 literal in any of those is not address
+            # plus port, it is one long hostname, and nginx -t would fail on the rendered file
+            # long after the panel accepted the setting.
+            bind_address=bracket_address(get_settings().tunnel_listen_address or "127.0.0.1"),
         )
         if not _SAFE_TOKEN.match(spec.router_id) or not _SAFE_TOKEN.match(spec.slug):
             log.warning(

@@ -9,6 +9,7 @@ undo.
 
 from __future__ import annotations
 
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -610,6 +611,334 @@ def test_quick_install_refuses_a_template_without_the_routes_include() -> None:
         cwd=REPO,
     )
     assert result.returncode == 3, "a template without the include must not render silently"
+
+
+def test_quick_install_writes_the_two_listen_addresses() -> None:
+    """The panel and the tunnel listener are separate settings, and the env file says so.
+
+    They used to be one variable (TUNNELGATE_BIND_ADDRESS), which is why moving the panel
+    off loopback also moved every sshd reverse listener - and moving the listeners opened
+    the tunnel pool without anyone deciding to. Writing BOTH keys is the whole fix on this
+    side; leaving the deprecated variable in the file would silently pin both again,
+    because app/config.py reads TUNNELGATE_BIND_ADDRESS as the fallback for each.
+    """
+    text = _text()
+    assert "PANEL_BIND=127.0.0.1" in text, "the panel bind must default to loopback"
+    assert "TUNNEL_BIND=127.0.0.1" in text, "the tunnel bind must default to loopback"
+    assert "TUNNELGATE_PANEL_BIND_ADDRESS=$PANEL_BIND" in text
+    assert "TUNNELGATE_TUNNEL_BIND_ADDRESS=$TUNNEL_BIND" in text
+    # The deprecated single variable must not be written: it would override both.
+    env_body = text[text.index('cat >"$ENV_FILE" <<ENVEOF') :]
+    assert "TUNNELGATE_BIND_ADDRESS=" not in env_body, (
+        "writing the deprecated TUNNELGATE_BIND_ADDRESS pins both addresses again"
+    )
+
+
+def test_quick_install_takes_the_bind_flags_in_both_forms() -> None:
+    """Both spellings, and a rejected value, because a typo here silently binds 0.0.0.0."""
+    help_run = subprocess.run(
+        ["sh", str(QUICK_SH), "--help"], capture_output=True, text=True, check=False, cwd=REPO
+    )
+    assert help_run.returncode == 0
+    for flag in ("--panel-bind", "--tunnel-bind"):
+        assert flag in help_run.stdout, flag
+    text = _text()
+    for pattern in ("--panel-bind)", "--panel-bind=*)", "--tunnel-bind)", "--tunnel-bind=*)"):
+        assert pattern in text, "the argument loop must handle " + pattern
+
+    base = ["--host", "gate.example.com", "--allow-shared-origin", "--dry-run"]
+    accepted = subprocess.run(
+        ["sh", str(QUICK_SH), *base, "--panel-bind", "10.0.0.5", "--tunnel-bind=::1"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+    )
+    assert accepted.returncode == 0, accepted.stderr
+    # An empty value is refused too: written as "TUNNELGATE_TUNNEL_BIND_ADDRESS=" it would
+    # be indistinguishable from unset for the launcher default chain only by luck, and for
+    # an operator reading the env file not at all.
+    for bad in ("https://10.0.0.5", "10.0.0.5:8080", "bad address", ""):
+        run = subprocess.run(
+            ["sh", str(QUICK_SH), *base, "--panel-bind", bad],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=REPO,
+            stdin=subprocess.DEVNULL,
+        )
+        assert run.returncode == 1, "--panel-bind " + bad + " should be rejected"
+        assert "error:" in run.stderr
+
+
+def test_quick_install_dials_the_panel_where_it_actually_listens() -> None:
+    """nginx on this host dials the panel, so the vhost upstream must follow --panel-bind.
+
+    The shipped vhost says proxy_pass http://127.0.0.1:8080 and the installer rewrites it.
+    Rewriting only the PORT would leave nginx dialing 127.0.0.1 while the panel listens on a
+    private address: nginx -t stays green, the health probe on the public port works, and
+    every panel request 502s.
+    """
+    text = _text()
+    assert "s#127\\.0\\.0\\.1:8080#$SED_PANEL_DIAL:$PANEL_PORT#g" in text, (
+        "the vhost upstream rewrite must use the panel dial address, not a literal"
+    )
+    assert 'SED_PANEL_DIAL=$(sed_repl "$PANEL_DIAL")' in text
+    # A wildcard bind is not dialable; the address nginx uses has to fall back to loopback.
+    for wildcard in ("0.0.0.0", "::"):
+        run = subprocess.run(
+            [
+                "sh",
+                str(QUICK_SH),
+                "--host",
+                "gate.example.com",
+                "--allow-shared-origin",
+                "--dry-run",
+                "--panel-bind",
+                wildcard,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=REPO,
+            stdin=subprocess.DEVNULL,
+        )
+        assert run.returncode == 0, run.stderr
+        assert "(nginx here dials 127.0.0.1)" in run.stdout, (
+            wildcard + " is not a dialable address; nginx must fall back to 127.0.0.1"
+        )
+
+
+def test_quick_install_stops_promising_a_closed_pool_on_a_public_tunnel_bind() -> None:
+    """sshd binds the tunnel listeners wherever it is told; the firewall claim must follow.
+
+    With the default the pools really are loopback sshd sockets, which is why they need no
+    firewall rule. Set --tunnel-bind to anything else and that sentence becomes false: the
+    pools are reachable from the network, ufw blocks nothing, and the sshd drop-in still
+    says GatewayPorts no, so sshd drops the address and binds 127.0.0.1 anyway. A summary
+    that keeps claiming "closed" is how a tunnel pool ends up on the LAN by accident.
+    """
+    text = _text()
+    assert "TUNNEL_BIND_LOOPBACK=1" in text
+    assert 'if [ "$TUNNEL_BIND_LOOPBACK" -eq 0 ]; then' in text
+    assert "$SUMMARY_TUNNEL" in text, "the pool paragraph must be assembled per bind address"
+    assert "GatewayPorts clientspecified" in text, (
+        "a non-loopback tunnel bind is silently discarded by the shipped drop-in"
+    )
+
+    run = subprocess.run(
+        [
+            "sh",
+            str(QUICK_SH),
+            "--host",
+            "gate.example.com",
+            "--allow-shared-origin",
+            "--dry-run",
+            "--tunnel-bind",
+            "10.1.2.3",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "tunnel bind   10.1.2.3" in run.stdout
+    # The claim that must NOT survive on a public tunnel bind.
+    assert "every socket must be bound to 127.0.0.1" not in run.stdout
+    assert "GatewayPorts clientspecified" in run.stdout
+    assert "ufw allow" in run.stdout  # the operator is told to write the rule themselves
+
+    # ... and with the default it is still the old, true sentence.
+    default = subprocess.run(
+        [
+            "sh",
+            str(QUICK_SH),
+            "--host",
+            "gate.example.com",
+            "--allow-shared-origin",
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+    )
+    assert default.returncode == 0, default.stderr
+    assert "tunnel and console pools stay CLOSED" in default.stdout
+
+
+def test_the_sshd_dropin_keeps_gatewayports_no_and_explains_the_way_out() -> None:
+    """The shipped default must not widen exposure, and the alternative must be documented.
+
+    GatewayPorts clientspecified lets sshd bind a reverse listener on ANY address a router
+    asks for. That is a reasonable choice for an operator who deliberately puts the tunnel
+    pool on a private network - and a security regression for every host that never asked
+    for it, because nothing else in the install opens a firewall rule for 20000-30000.
+    """
+    dropin = (REPO / "deploy" / "sshd" / "tunnelgate.conf").read_text()
+    # The Match block carries "GatewayPorts no                # listeners stay on loopback";
+    # the value is what matters, and it must be "no" on every line that sets it.
+    directive_values = [
+        line.split("#", 1)[0].split(None, 1)[1].strip()
+        for line in dropin.splitlines()
+        if line.strip().startswith("GatewayPorts")
+    ]
+    assert directive_values == ["no"], (
+        "the shipped drop-in must keep GatewayPorts no: flipping it publishes every "
+        "installed host's tunnel and console pools without a firewall rule"
+    )
+    assert "clientspecified" in dropin, (
+        "an operator who sets a non-loopback TUNNELGATE_TUNNEL_BIND_ADDRESS has to be told "
+        "where the switch is, or sshd silently binds loopback instead"
+    )
+    assert "TUNNELGATE_TUNNEL_BIND_ADDRESS" in dropin
+    assert "firewall" in dropin.lower()
+
+
+def test_the_unit_resolves_the_panel_bind_address_in_the_shell() -> None:
+    """systemd cannot default a variable the EnvironmentFile also defines.
+
+    Measured on this host: Environment= loses to EnvironmentFile even when the file assigns
+    an empty value, so the default has to be resolved by the command itself. And it MUST be
+    resolved, because uvicorn --host with an empty string binds 0.0.0.0 and [::] - a panel
+    reachable from the world with no firewall rule in front of it.
+    """
+    unit = (REPO / "deploy" / "systemd" / "tunnelgate.service").read_text()
+    exec_lines = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert len(exec_lines) == 1, "the unit must keep a single ExecStart="
+    exec_start = exec_lines[0]
+    assert exec_start.startswith("ExecStart=/bin/sh -c '"), (
+        "the default chain only survives if a shell expands it"
+    )
+    # The body opens with shell assignments and ends in the exec it builds up to, so the
+    # launcher cannot be read as a bare argv: anything rewriting this line has to keep both
+    # ends, or the derived --forwarded-allow-ips disappears and uvicorn silently falls back
+    # to loopback-only trust.
+    assert exec_start.endswith("'"), "the whole body must stay inside the shell quotes"
+    assert "exec /opt/tunnelgate/.venv/bin/uvicorn app.main:app" in exec_start
+    assert (
+        '--host "${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}"'
+        in exec_start
+    ), "the panel address must fall back to the deprecated name and then to loopback"
+    # An escaped default chain makes systemd-analyze print "Ignoring unknown escape
+    # sequences", which names the unit and fails the CI check; a dev box would not notice.
+    assert "\\${" not in unit
+    assert "Environment=TUNNELGATE_PANEL_BIND_ADDRESS" not in unit, (
+        "Environment= cannot default a variable EnvironmentFile also defines"
+    )
+    # Hardening is not part of this change; a rewrite of the unit must not drop it.
+    for directive in ("NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="):
+        assert directive in unit, directive
+
+
+def test_the_docker_entrypoint_resolves_the_same_chain() -> None:
+    """The container launcher is the second place a panel address is ever bound."""
+    entrypoint = (REPO / "deploy" / "docker" / "entrypoint.sh").read_text()
+    assert "${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}" in entrypoint
+    assert '--host "${PANEL_BIND_ADDRESS}"' in entrypoint, (
+        "uvicorn --host with an empty value binds 0.0.0.0 and [::]"
+    )
+    assert '--host "${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}"' not in entrypoint
+
+
+def _run_launcher_body(body: str, env: dict[str, str]) -> str:
+    """Run a launcher's shell body with its final exec replaced by an echo.
+
+    The bodies end in `exec ... uvicorn`, so running one as-is would START a panel - which a
+    probe on this box actually did, leaving two stray uvicorn processes on 127.0.0.1:8080. The
+    exec line is replaced first, and the derived values are printed instead.
+    """
+    import os
+
+    # The unit body is ONE line (`ADDR=...; TRUSTED=...; case ...; exec ...`), so the exec
+    # has to be replaced as a substring: matching a line that STARTS with "exec " matched
+    # nothing, ran the real command, and started a second panel on 127.0.0.1:8080.
+    script = re.sub(
+        r"exec /opt/tunnelgate/\.venv/bin/uvicorn[^']*",
+        'printf "%s|%s" "$ADDR" "$TRUSTED"',
+        body,
+    )
+    merged = {**os.environ, **env}
+    for key in ("TUNNELGATE_PANEL_BIND_ADDRESS", "TUNNELGATE_BIND_ADDRESS"):
+        if key not in env:
+            merged.pop(key, None)
+    run = subprocess.run(
+        ["sh", "-c", script], capture_output=True, text=True, check=False, env=merged
+    )
+    assert run.returncode == 0, run.stderr
+    return run.stdout
+
+
+def _unit_body() -> str:
+    unit = (REPO / "deploy" / "systemd" / "tunnelgate.service").read_text()
+    exec_start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    inner = exec_start[len("ExecStart=/bin/sh -c '") :]
+    assert inner.endswith("'")
+    return inner[:-1]
+
+
+def test_the_unit_widens_the_forwarded_allow_list_to_the_panel_address() -> None:
+    """Both flags have to follow the address, and the derivation is measured, not read.
+
+    uvicorn's --forwarded-allow-ips is a SECOND trust list, separate from the app own
+    (Settings.proxy_trust_entries). A proxy on this host dialling a non-loopback panel
+    address is seen by uvicorn with that address as its socket peer, so leaving the flag at
+    its loopback default makes uvicorn discard the X-Forwarded-For it was just sent - every
+    client collapses into one rate-limit bucket and every audit row names the panel. A unit
+    that only derives --host looks correct and silently loses the client address.
+    """
+    for address, expected in [
+        ("127.0.0.1", "127.0.0.1,::1"),
+        ("10.20.30.41", "127.0.0.1,::1,10.20.30.41"),
+        # An operator copying a bracketed literal out of nginx must not produce "[::1]" in a
+        # comma list, which uvicorn would parse as a different (non-matching) peer.
+        ("[::1]", "127.0.0.1,::1,::1"),
+        ("2001:db8::5", "127.0.0.1,::1,2001:db8::5"),
+        # Neither the wildcard nor an empty value is a peer, so neither widens anything.
+        ("0.0.0.0", "127.0.0.1,::1"),
+        ("", "127.0.0.1,::1"),
+    ]:
+        out = _run_launcher_body(_unit_body(), {"TUNNELGATE_PANEL_BIND_ADDRESS": address})
+        addr, trusted = out.split("|")
+        assert trusted == expected, f"{address!r} produced {trusted!r}"
+        assert addr == (address or "127.0.0.1")
+
+
+def test_the_unit_falls_back_to_the_deprecated_name_before_loopback() -> None:
+    """The deprecated knob still decides both the bind and the trust list."""
+    out = _run_launcher_body(_unit_body(), {"TUNNELGATE_BIND_ADDRESS": "10.9.8.7"})
+    addr, trusted = out.split("|")
+    assert addr == "10.9.8.7"
+    assert trusted == "127.0.0.1,::1,10.9.8.7"
+
+
+def test_the_docker_entrypoint_derives_the_same_list() -> None:
+    """The container is the second launcher, and it had the same shape of gap."""
+    entrypoint = (REPO / "deploy" / "docker" / "entrypoint.sh").read_text()
+    body = entrypoint[entrypoint.index('PANEL_BIND_ADDRESS="') :]
+    body = body[: body.index("exec python -m uvicorn")]
+    body += 'printf "%s|%s" "$PANEL_BIND_ADDRESS" "$FORWARDED_ALLOW_IPS"'
+    import os
+
+    for address, expected in [
+        ("127.0.0.1", "127.0.0.1,::1"),
+        ("10.20.30.41", "127.0.0.1,::1,10.20.30.41"),
+        ("[::1]", "127.0.0.1,::1,::1"),
+        ("0.0.0.0", "127.0.0.1,::1"),
+    ]:
+        merged = {**os.environ, "TUNNELGATE_PANEL_BIND_ADDRESS": address}
+        merged.pop("TUNNELGATE_BIND_ADDRESS", None)
+        run = subprocess.run(
+            ["sh", "-c", body], capture_output=True, text=True, check=False, env=merged
+        )
+        assert run.returncode == 0, run.stderr
+        addr, trusted = run.stdout.strip().splitlines()[-1].split("|")
+        assert addr == address
+        assert trusted == expected, f"{address!r} produced {trusted!r}"
 
 
 def test_quick_install_documents_both_layouts_and_the_flags() -> None:

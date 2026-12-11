@@ -2,9 +2,9 @@
 
 Two docs describe the environment surface:
 
-* docs/CONFIGURATION.md says the Settings class has 61 fields and that "the count is checked by
+* docs/CONFIGURATION.md says the Settings class has 65 fields and that "the count is checked by
   the tests"
-* deploy/env/tunnelgate.env.example says it "stays the complete inventory of the 61 settings (it
+* deploy/env/tunnelgate.env.example says it "stays the complete inventory of the 65 settings (it
   is checked against app/config.py)"
 
 Before this file neither sentence was true. A settings count in prose rots on the first field

@@ -98,8 +98,15 @@ def health_check(port: int | None, path: str | None = None, timeout: float | Non
     request_timeout = float(timeout if timeout is not None else s.health_timeout_seconds)
     result = {"healthy": False}
 
+    # Dial where the listener actually is. Hardcoding loopback here was correct only while
+    # every tunnel listener was on loopback: with TUNNELGATE_TUNNEL_BIND_ADDRESS set, sshd
+    # binds elsewhere and every health probe would report "unhealthy" for a perfectly live
+    # router. tunnel_dial_address folds a wildcard bind back to loopback, because 0.0.0.0 is
+    # not a destination.
+    dial = s.tunnel_dial_address
+
     def _probe() -> None:
-        conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=request_timeout)
+        conn = http.client.HTTPConnection(dial, int(port), timeout=request_timeout)
         try:
             conn.request(
                 "GET",

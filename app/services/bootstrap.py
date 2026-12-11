@@ -130,8 +130,11 @@ def _allocate_missing_ports(db: Session, router: Router) -> None:
         router.remote_port = ports_service.allocate_port(db, kind=ports_service.KIND_TUNNEL)
     if s.console_enabled and not router.console_port:
         router.console_port = ports_service.allocate_port(db, kind=ports_service.KIND_CONSOLE)
-    if not router.bind_address:
-        router.bind_address = s.bind_address
+    # The column is a RECORD of the address this router was just handed, so it is refreshed on
+    # every exchange rather than filled once. Writing it only when empty left upgraded rows
+    # asserting "127.0.0.1" forever, and a record that lies is worse than no record. Nothing
+    # reads it back to decide anything (see services/keys.py); this keeps the audit trail true.
+    router.bind_address = s.tunnel_listen_address
     if not router.ssh_user:
         router.ssh_user = s.ssh_user
 

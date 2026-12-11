@@ -55,9 +55,22 @@ def peer_ip(request: Any) -> str:
     return normalize_ip(host) or "unknown"
 
 
+def _trust_list(settings: Any) -> list[str]:
+    """The peers to believe: Settings.proxy_trust_entries when present, else the raw field.
+
+    The property is the whole answer - it also contains the panel's own listen address, so a
+    proxy on this host that dials a non-loopback bind is trusted. Falling back to the raw field
+    keeps duck-typed settings objects (and older tests) working.
+    """
+    entries = getattr(settings, "proxy_trust_entries", None)
+    if entries is None:
+        entries = getattr(settings, "trusted_proxies", None)
+    return [str(item) for item in (entries or [])]
+
+
 def _proxy_entries(settings: Any) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
     entries: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for raw in getattr(settings, "trusted_proxies", None) or []:
+    for raw in _trust_list(settings):
         text = str(raw).strip()
         if not text:
             continue

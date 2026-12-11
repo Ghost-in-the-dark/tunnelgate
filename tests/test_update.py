@@ -245,6 +245,85 @@ def test_help_documents_the_refusals_and_the_rollback() -> None:
         assert expected in help_text, f"--help no longer documents {expected}"
 
 
+SYSTEMD_UNIT = REPO / "deploy" / "systemd" / "tunnelgate.service"
+
+
+def _exec_start_block() -> str:
+    """The part of update.sh that turns systemd's ExecStart value into a binary path."""
+    text = _text()
+    start = text.index("# ExecStart= arrives as")
+    end = text.index('[ -n "' + DOLLAR + 'EXEC_PATH" ] || die')
+    return text[start:end]
+
+
+def _resolve_exec_path(exec_start: str) -> subprocess.CompletedProcess:
+    """Run the real resolution block, with systemd's own rendering as the input."""
+    script = (
+        "set -eu\nUNIT_FILE=\n" + _exec_start_block() + "\nprintf '%s' \"" + DOLLAR + 'EXEC_PATH"\n'
+    )
+    return subprocess.run(
+        ["sh", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+        env={"PATH": "/usr/bin:/bin", "EXEC_START": exec_start},
+    )
+
+
+def test_the_updater_finds_the_virtualenv_when_the_unit_wraps_the_server_in_a_shell() -> None:
+    """The shipped unit starts uvicorn through /bin/sh, so path= is /bin/sh.
+
+    deploy/systemd/tunnelgate.service resolves the panel listen address with a
+    ${VAR:-default} chain, which systemd does not expand, so it runs the server through
+    /bin/sh -c. systemctl then reports ExecStart as "{ path=/bin/sh ; argv[]=/bin/sh -c
+    exec /opt/tunnelgate/.venv/bin/uvicorn ... }", and reading path= yields /bin/sh. The
+    updater's "does this look like a virtualenv install?" check then refused EVERY install
+    of the shipped unit - the update path was broken for the default deployment, and the
+    operator only saw "ExecStart does not run from a virtualenv: /bin/sh".
+    """
+    unit = SYSTEMD_UNIT.read_text()
+    exec_lines = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert len(exec_lines) == 1, "the unit must keep a single ExecStart="
+    command = exec_lines[0][len("ExecStart=") :]
+    expected = next(token.strip("'\"") for token in command.split() if "/.venv/bin/" in token)
+    # Exactly how systemd renders ExecStart= in "systemctl show -p ExecStart".
+    rendered = (
+        "{ path=" + command.split(" ", 1)[0] + " ; argv[]=" + command + " ; ignore_errors=no ; }"
+    )
+
+    result = _resolve_exec_path(rendered)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == expected, (
+        "the updater must recover the virtualenv path from the wrapped ExecStart, "
+        f"got {result.stdout!r}"
+    )
+    # The old, path=-only extraction is what produced /bin/sh; it must not be the answer.
+    assert result.stdout != "/bin/sh"
+
+
+def test_the_updater_still_accepts_a_plain_exec_start() -> None:
+    """A unit installed by an older release runs its venv binary directly."""
+    rendered = (
+        "{ path=/opt/tunnelgate/.venv/bin/uvicorn ; "
+        "argv[]=/opt/tunnelgate/.venv/bin/uvicorn app.main:app ; ignore_errors=no ; }"
+    )
+    result = _resolve_exec_path(rendered)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "/opt/tunnelgate/.venv/bin/uvicorn"
+
+
+def test_the_updater_gives_up_on_something_that_is_not_an_installation() -> None:
+    """Unwrapping must not turn "unknown layout" into a wrong path it then rsyncs over."""
+    rendered = "{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -m uvicorn app:app ; }"
+    result = _resolve_exec_path(rendered)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "/usr/bin/python3", (
+        "with no virtualenv anywhere the updater must keep the path it read, so the "
+        "existing 'not a virtualenv install' refusal still fires"
+    )
+
+
 def test_docs_point_at_the_update_script() -> None:
     for name, path in (("INSTALL_SERVER.md", INSTALL_DOC), ("OPERATIONS.md", OPERATIONS_DOC)):
         assert "scripts/update.sh" in path.read_text(), f"{name} must document the updater"

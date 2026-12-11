@@ -297,9 +297,22 @@ async def exchange(
         ssh=_ssh_endpoint(settings),
         tunnel=TunnelSpec(
             remote_port=int(router_row.remote_port or 0),
-            bind_address=router_row.bind_address or settings.bind_address,
+            # The address the ROUTER may open its listener on, which is the panel's tunnel
+            # address - not the panel's HTTP address. Splitting them is the whole point of the
+            # setting: the panel can sit on a private network while the listeners stay on
+            # loopback, or the other way round.
+            # The setting, not the row: a pre-existing row holds the old column default
+            # ("127.0.0.1") and would otherwise pin this router to loopback forever, so the
+            # agent asked sshd for an address its key line never granted. See the renderer in
+            # services/keys.py for the full failure story.
+            bind_address=settings.tunnel_listen_address,
             router_http_port=int(router_row.http_port),
-            local_target=f"{settings.bind_address}:{int(router_row.http_port)}",
+            # Where the router forwards to once the tunnel is up: LuCI on the ROUTER's own
+            # loopback, which has nothing to do with any panel address. It used to be filled
+            # from settings.bind_address, so an install with a non-loopback panel address
+            # advertised a target that only exists on the panel host. Nothing consumed it (the
+            # agent reads router_http_port), which is why the mistake stayed invisible.
+            local_target=f"127.0.0.1:{int(router_row.http_port)}",
             url=settings.router_url(router_row.slug),
         ),
         console=_console_spec(router_row, settings),

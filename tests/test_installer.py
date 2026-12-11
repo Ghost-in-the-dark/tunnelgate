@@ -624,6 +624,55 @@ def test_ssh_loop_hardcodes_the_required_ssh_options() -> None:
     assert "autossh" in text  # only mentioned in the comment explaining why it is not used
 
 
+def test_the_ssh_loop_takes_the_tunnel_bind_address_from_the_router_config() -> None:
+    """The -R bind address is a setting, not a literal, and the console leg stays loopback.
+
+    ssh -R <bind>:<remote port>:<host>:<port> binds the listener on the TUNNEL side. That
+    address is the one the panel advertises in authorized_keys permitlisten=, so the agent
+    sending a different one is refused by sshd (permitlisten) or lands on the wrong
+    interface. It used to be hardcoded 127.0.0.1 here while write_config() wrote
+    option bind_address, so a router configured for a non-loopback tunnel address silently
+    kept binding loopback - the exact failure that looks like "the router's page does not
+    load" with a healthy tunnel.
+    """
+    text = SSH_LOOP.read_text()
+    assert "bind_address=$(cfg_get bind_address)" in text, (
+        "the loop must read the bind address the installer writes into the UCI config"
+    )
+    assert '[ -n "$bind_address" ] || bind_address=127.0.0.1' in text, (
+        "an older config without the option must still work"
+    )
+    assert '-R "$(bracket_addr "$bind_address"):$tunnel_port:127.0.0.1:$local_port"' in text, (
+        "the tunnel leg must bind the configured address, not a literal"
+    )
+    # sshd rejects a bare IPv6 literal inside -R; [::1] is the accepted form, and a rejected
+    # line means the whole authorized_keys entry is discarded, not just the address.
+    assert "bracket_addr()" in text
+    assert "*:*)" in text
+    # The CONSOLE leg is a different socket for a different account: it must stay loopback,
+    # so exactly one -R in the loop is built from the configured address.
+    assert '-R "127.0.0.1:$console_port:127.0.0.1:$console_target_port"' in text
+    assert text.count('-R "$(bracket_addr') == 1, (
+        "only the tunnel leg may follow the bind address; the console leg stays loopback"
+    )
+
+
+def test_the_embedded_loop_reads_the_bind_address_too() -> None:
+    """The agent that is actually installed comes from install.sh, not from the library."""
+    body = _embedded(INSTALL.read_text(), "TG_EOF_LOOP")
+    assert "bind_address=$(cfg_get bind_address)" in body
+    assert '-R "$(bracket_addr "$bind_address"):$tunnel_port:127.0.0.1:$local_port"' in body
+    assert '-R "127.0.0.1:$console_port:127.0.0.1:$console_target_port"' in body
+
+
+def test_the_installer_writes_the_tunnel_bind_address_into_the_uci_config() -> None:
+    """The loop can only read what write_config() wrote; the two halves must agree."""
+    text = INSTALL.read_text()
+    assert "option bind_address" in text
+    assert "_bind=$(get tunnel.bind_address)" in text
+    assert '[ -n "$_bind" ] || _bind=127.0.0.1' in text
+
+
 # ---------------------------------------------------------------------------------------
 # full install against the mock panel
 # ---------------------------------------------------------------------------------------
@@ -858,6 +907,92 @@ def _stop(proc: subprocess.Popen) -> None:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:  # pragma: no cover
         proc.kill()
+
+
+def _recorded_forward(tmp_path: Path, bind_address: str) -> list:
+    """Run the real loop against a fake ssh and return the argv it was handed.
+
+    The bind address goes into ssh -R <bind>:<remote port>:<host>:<local port>. sshd only
+    accepts the forward when that bind address matches the PermitListen= the panel wrote into
+    authorized_keys, so the agent and the app have to agree on ONE value: the one the panel
+    sent in the exchange. Replacing ssh(1) with a recorder is enough to see it, and unlike the
+    e2e test it does not need a listening sshd or a non-loopback interface.
+    """
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    recorded = tmp_path / "ssh-argv"
+    fake_ssh = bin_dir / "ssh"
+    fake_ssh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "' + str(recorded) + '"\nexit 1\n')
+    fake_ssh.chmod(0o755)
+
+    config = tmp_path / "etc/config/tunnelgate"
+    config.parent.mkdir(parents=True)
+    options = {
+        "ssh_host": "127.0.0.1",
+        "ssh_port": "22",
+        "ssh_user": "root",
+        "tunnel_port": "20001",
+        "local_port": "80",
+        "key_path": str(tmp_path / "ssh/tunnelgate_ed25519"),
+        "known_hosts_path": str(tmp_path / "ssh/known_hosts"),
+        "console_enabled": "0",
+    }
+    if bind_address:
+        options["bind_address"] = bind_address
+    config.write_text(
+        "config tunnelgate 'main'\n"
+        + "".join(f"\toption {name} '{value}'\n" for name, value in options.items())
+    )
+    (tmp_path / "ssh").mkdir(exist_ok=True)
+    key = tmp_path / "ssh/tunnelgate_ed25519"
+    key.write_text("not a real key\n")
+    key.chmod(0o600)
+
+    env = dict(os.environ)
+    env["TG_CONFIG"] = str(config)
+    env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+    proc = _spawn(["dash", str(SSH_LOOP)], env, tmp_path / "loop.log")
+    try:
+        for _ in range(300):
+            if recorded.exists() and recorded.read_text().strip():
+                break
+            time.sleep(0.1)
+        assert recorded.exists(), (tmp_path / "loop.log").read_text()
+        return recorded.read_text().splitlines()
+    finally:
+        _stop(proc)
+
+
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+def test_the_loop_sends_the_bind_address_the_panel_sent_it(tmp_path: Path) -> None:
+    """Router.bind_address is gone from the app: the setting in the exchange is authoritative.
+
+    The panel used to prefer the router ROW's bind_address over the panel setting. Every row
+    created before the split holds the old column default \"127.0.0.1\", so an operator who set
+    TUNNELGATE_TUNNEL_BIND_ADDRESS got permitlisten=\"127.0.0.1:<port>\" while the agent was told
+    to dial the configured address - and sshd refused the forward for every pre-existing
+    router. The agent side of that fix is exactly this: take the value, put it in -R, and do
+    not second-guess it with a local default when it is present.
+    """
+    forward = _recorded_forward(tmp_path, "10.9.9.9")
+    assert "-R" in forward
+    assert "10.9.9.9:20001:127.0.0.1:80" in forward[forward.index("-R") + 1]
+
+
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+def test_the_loop_brackets_an_ipv6_bind_address(tmp_path: Path) -> None:
+    """A bare ::1 makes sshd discard the whole forward; ssh needs [::1] there."""
+    forward = _recorded_forward(tmp_path, "::1")
+    assert "[::1]:20001:127.0.0.1:80" in forward[forward.index("-R") + 1], (
+        "sshd drops an unbracketed IPv6 bind address, so the whole authorized_keys line goes"
+    )
+
+
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+def test_the_loop_defaults_to_loopback_only_when_the_field_is_absent(tmp_path: Path) -> None:
+    """An old config without the option must still work - 127.0.0.1, not a broken forward."""
+    forward = _recorded_forward(tmp_path, "")
+    assert "127.0.0.1:20001:127.0.0.1:80" in forward[forward.index("-R") + 1]
 
 
 @needs_sshd

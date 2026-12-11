@@ -10,7 +10,24 @@ User=tunnelgate
 Group=tunnelgate
 WorkingDirectory=/opt/tunnelgate
 EnvironmentFile=/etc/tunnelgate.env
-ExecStart=/opt/tunnelgate/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8080 --proxy-headers --forwarded-allow-ips 127.0.0.1
+# Two flags are derived here rather than written as constants. The address, because
+# an empty --host is uvicorn's wildcard; and --forwarded-allow-ips, because a proxy
+# ON THIS HOST that dials a non-loopback panel address presents THAT address as its
+# socket peer (the kernel sources a local connection from the address it dials), so a
+# loopback-only trust list would make uvicorn ignore every X-Forwarded-For it sends:
+# one login bucket for the whole world, and the panel's own address in every audit
+# row. The app widens its own equivalent list the same way
+# (Settings.proxy_trust_entries), so the two stay in step for whatever address this
+# unit is given.
+#
+# The listen address is resolved by /bin/sh, not by systemd: systemd does not
+# expand ${VAR:-default}, and EnvironmentFile always wins over Environment=, so a
+# value absent from (or empty in) /etc/tunnelgate.env would reach uvicorn as an
+# empty --host, which binds 0.0.0.0 and [::]. The chain below keeps the panel on
+# 127.0.0.1 unless TUNNELGATE_PANEL_BIND_ADDRESS (or the deprecated
+# TUNNELGATE_BIND_ADDRESS) actually names an address. The tunnel-side listener
+# is a separate setting: it never moves the panel.
+ExecStart=/bin/sh -c 'ADDR="${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}"; TRUSTED="127.0.0.1,::1"; case "$ADDR" in "127.0.0.1"|"::1"|"0.0.0.0"|"::"|"") ;; *) TRUSTED="127.0.0.1,::1,$(printf %s "$ADDR" | tr -d "[]")" ;; esac; exec /opt/tunnelgate/.venv/bin/uvicorn app.main:app --host "${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}" --port 8080 --proxy-headers --forwarded-allow-ips "$TRUSTED"'
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2s

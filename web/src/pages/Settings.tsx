@@ -1612,6 +1612,16 @@ function ConfigList({ config }: { config: PanelConfig }) {
   const rows: Array<[string, string, string | null]> = [
     ['Agent URL', config.agent_url, 'What routers dial (editable above).'],
     ['Internal panel URL', config.panel_url, 'How the proxy reaches the panel on this host.'],
+    [
+      'Panel listener',
+      config.panel_listen_address,
+      'Where the panel process binds. Set by TUNNELGATE_PANEL_BIND_ADDRESS when the panel starts.',
+    ],
+    [
+      'Tunnel listener',
+      config.tunnel_listen_address,
+      'Where routers open their reverse tunnel. Set by TUNNELGATE_TUNNEL_BIND_ADDRESS; the proxy forwards here.',
+    ],
     ['Route mode', config.route_mode, pathMode ? 'One gateway host, and a path per router.' : 'One host per router.'],
     [
       'Certificate check',

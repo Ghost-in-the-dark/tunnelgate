@@ -98,6 +98,10 @@ class Router(Base):
     # forwarded by the router's ssh client to the router's own sshd (port 22 by default).
     console_port: Mapped[int | None] = mapped_column(Integer, default=None)
     console_ssh_port: Mapped[int] = mapped_column(Integer, default=22)
+    # A RECORD of the address this router's listener was handed at its last exchange, not an
+    # input to anything. The renderers read TUNNELGATE_TUNNEL_BIND_ADDRESS instead: this column
+    # defaults to "127.0.0.1", so every row created before that setting existed holds the old
+    # default, and honouring it silently pinned upgraded installs to loopback.
     bind_address: Mapped[str] = mapped_column(String(64), default="127.0.0.1")
     ssh_user: Mapped[str] = mapped_column(String(64), default="tunnelgate")
 

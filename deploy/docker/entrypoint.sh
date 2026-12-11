@@ -30,9 +30,30 @@ fi
 echo "tunnelgate: applying database schema"
 python -m app.cli init-db
 
-echo "tunnelgate: starting uvicorn on ${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}:${TUNNELGATE_PORT:-8080}"
+# The panel listen address is TUNNELGATE_PANEL_BIND_ADDRESS, falling back to the
+# deprecated TUNNELGATE_BIND_ADDRESS and then to loopback. The chain is spelled
+# out because an empty value must not reach --host: an empty --host binds
+# 0.0.0.0 and [::], i.e. it publishes the panel on every interface. The
+# tunnel-side listener is configured separately and never moves the panel.
+PANEL_BIND_ADDRESS="${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}"
+export PANEL_BIND_ADDRESS
+
+# uvicorn's own trust list follows the same address, for the same reason the unit
+# derives it: a proxy in this container's network namespace that dials a non-loopback
+# panel address is seen by uvicorn as having THAT address as its socket peer, and a
+# loopback-only list would then keep uvicorn from rewriting the scope with the real
+# client. The app widens its own equivalent list independently
+# (Settings.proxy_trust_entries).
+FORWARDED_ALLOW_IPS="127.0.0.1,::1"
+case "$PANEL_BIND_ADDRESS" in
+    127.0.0.1 | ::1 | 0.0.0.0 | :: | "") ;;
+    *) FORWARDED_ALLOW_IPS="127.0.0.1,::1,$(printf %s "$PANEL_BIND_ADDRESS" | tr -d '[]')" ;;
+esac
+export FORWARDED_ALLOW_IPS
+
+echo "tunnelgate: starting uvicorn on ${PANEL_BIND_ADDRESS}:${TUNNELGATE_PORT:-8080}"
 exec python -m uvicorn app.main:app \
-    --host "${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}" \
+    --host "${PANEL_BIND_ADDRESS}" \
     --port "${TUNNELGATE_PORT:-8080}" \
     --proxy-headers \
-    --forwarded-allow-ips 127.0.0.1
+    --forwarded-allow-ips "${FORWARDED_ALLOW_IPS}"

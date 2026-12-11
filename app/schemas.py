@@ -449,6 +449,12 @@ class ConfigOut(BaseModel):
     agent_endpoint: AgentEndpointOut | None = None
     # False when the effective endpoint cannot be probed from the panel (no hostname at all).
     agent_endpoint_testable: bool = True
+    # The two listen addresses the panel resolved from TUNNELGATE_PANEL_BIND_ADDRESS /
+    # TUNNELGATE_TUNNEL_BIND_ADDRESS, already through their fallbacks. Shown read-only: both are
+    # launcher-level settings (uvicorn --host and sshd's PermitListen), so the SPA can display
+    # them but never change them.
+    panel_listen_address: str = "127.0.0.1"
+    tunnel_listen_address: str = "127.0.0.1"
 
 
 class StatsOut(BaseModel):

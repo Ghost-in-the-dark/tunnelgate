@@ -14,7 +14,7 @@ wrong - see [Trap 1](#trap-1-x-forwarded-proto-is-used-by-the-panel-not-just-uvi
 
 ## How settings are loaded
 
-`app/config.py` defines one `pydantic_settings.BaseSettings` subclass, `Settings`, with 63
+`app/config.py` defines one `pydantic_settings.BaseSettings` subclass, `Settings`, with 65
 fields (the count is checked by the tests). Its `model_config` says how they are read:
 
 | Config | Value | Consequence |
@@ -136,7 +136,7 @@ at fleet size the journal becomes unreadable.
 | `TUNNELGATE_PUBLIC_URL` | unset | The **browser-facing** origin. Every redirect the panel writes names it (the login bounce from a router vhost, the launch hand-off), and it decides the scheme of advertised router URLs and the agent endpoint when `PANEL_URL` is loopback. Unset, it is derived from `PANEL_URL`'s scheme plus `PANEL_HOST`. |
 | `TUNNELGATE_COOKIE_NAME` | `tg_session` | Panel session cookie name. Deliberately different from the router cookie so the two can never be confused. |
 | `TUNNELGATE_COOKIE_DOMAIN` | unset | Domain scope of the session cookie. Unset means host-only. Read [Trap 5](#trap-5-cookie_domain-hands-the-session-to-every-router) before touching it. |
-| `TUNNELGATE_COOKIE_SECURE` | `false` | Force the `Secure` flag. The cookie is already marked `Secure` whenever the request arrives over HTTPS from a trusted proxy, so a normal TLS deployment needs nothing here. Read [Trap 4](#trap-4-cookie_secure_forcing-it-on-breaks-plain-http-deployments). |
+| `TUNNELGATE_COOKIE_SECURE` | `false` | Force the `Secure` flag. The cookie is already marked `Secure` whenever the request arrives over HTTPS from a trusted proxy, so a normal TLS deployment needs nothing here. Read [Trap 4](#trap-4-cookie_secure-forcing-it-on-breaks-plain-http-deployments). |
 | `TUNNELGATE_SESSION_TTL_MINUTES` | `720` | Panel session lifetime: both the cookie `max-age` and the stored session expiry. |
 | `TUNNELGATE_CSRF_HEADER` | `X-CSRF-Token` | Header every state-changing API call must carry. |
 | `TUNNELGATE_CSRF_COOKIE_NAME` | `tg_csrf` | Name of the CSRF cookie that `POST /api/auth/login` writes beside the session cookie. Its value is the session's CSRF token, and a mutating request must echo it in `TUNNELGATE_CSRF_HEADER` *and* send the cookie back; `app/deps.py:csrf_protect` requires the header, the cookie and the session row to agree. Deliberately **not** `HttpOnly` - the SPA reads it with `document.cookie` because the token is no longer in any JSON body. The SPA reads a hardcoded `tg_csrf` (a static bundle cannot see server settings), so a deployment that renames this must rebuild `web/` with the new name - renaming it on the server alone leaves the panel able to sign in but unable to mutate anything. |
@@ -213,14 +213,48 @@ any moment and a half-written file locks operators out of their own routers. The
 the key lines themselves (the `restrict` and `permitopen` traps) is [`SECURITY.md`](SECURITY.md) §3,
 not configuration.
 
-### Storage, port pools and health
+### Listen sockets
 
-Reverse listeners are sshd's, on loopback. **Never open either pool in the firewall**; nginx is the
-only public listener.
+Two different processes open a listening socket on this host, and they answer to different
+settings: uvicorn binds the panel, sshd binds the reverse tunnel ports. Each address is set
+separately, so the panel can sit on a private interface your reverse proxy reaches while the
+tunnel listeners stay on loopback - or the other way round.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TUNNELGATE_BIND_ADDRESS` | `127.0.0.1` | Address the tunnel listeners bind to. Doctor warns on anything but loopback, correctly. |
+| `TUNNELGATE_PANEL_BIND_ADDRESS` | unset | Address the panel's uvicorn socket binds. Empty means `TUNNELGATE_BIND_ADDRESS`, then `127.0.0.1`. |
+| `TUNNELGATE_TUNNEL_BIND_ADDRESS` | unset | Address the sshd reverse listeners bind: it is rendered into every router's `permitlisten=` and it is what the generated vhosts `proxy_pass` to. Empty means `TUNNELGATE_BIND_ADDRESS`, then `127.0.0.1`. |
+| `TUNNELGATE_BIND_ADDRESS` | `127.0.0.1` | Deprecated: the single address the two above used to share. Still read as their fallback, so an existing env file keeps working; doctor warns when it is off loopback and neither split setting overrides it. |
+
+Neither address is acted on by the app itself: uvicorn and sshd are started by the launcher
+(`deploy/systemd/tunnelgate.service`, `deploy/docker/entrypoint.sh`, or your own command line) and
+the panel never opens either socket. What the app does with them is derive
+`panel_listen_address` and `tunnel_listen_address` (see [Derived values](#derived-values)), render
+`permitlisten=`, point the generated proxies at the tunnel address, dial the health check through
+it, and refuse at startup a value that is not a bare address.
+
+The fallback chain exists for one reason: an empty value is dangerous in exactly one place.
+uvicorn treats `--host ""` as the wildcard and binds `0.0.0.0` and `[::]`, which publishes the
+panel on every interface the host has. A launcher that passes the variable through without
+resolving the chain does that; a launcher that falls back to `TUNNELGATE_BIND_ADDRESS` and then to
+`127.0.0.1` does not. Both shipped launchers resolve it.
+
+Leaving both unset is correct for the documented single-host install: the TLS terminator runs on
+this host, dials the panel over loopback, and nothing else should reach either socket. Pointing
+`TUNNELGATE_TUNNEL_BIND_ADDRESS` off loopback is a supported but two-part change - read
+[Trap 11](#trap-11-a-non-loopback-tunnel-address-silently-stays-on-loopback) before you do it.
+
+### Storage, port pools and health
+
+The tunnel listeners are sshd's. On the default install they are on loopback, and then **neither
+pool may be opened in the firewall**: nginx is the only public listener. Move
+`TUNNELGATE_TUNNEL_BIND_ADDRESS` off loopback and that sentence stops being true - the pool becomes
+reachable on that interface and the firewall rule is required (see
+[Trap 11](#trap-11-a-non-loopback-tunnel-address-silently-stays-on-loopback)). The console pool is
+unaffected either way; the console address is fixed in the app.
+
+| Variable | Default | Meaning |
+|---|---|---|
 | `TUNNELGATE_PORT_MIN` | `20000` | Low end of the tunnel (LuCI) port pool. |
 | `TUNNELGATE_PORT_MAX` | `25000` | High end of the tunnel pool. |
 | `TUNNELGATE_CONSOLE_PORT_MIN` | `25001` | Low end of the console pool. Keep it disjoint from the tunnel pool. |
@@ -286,6 +320,10 @@ renderers, the API and the launch hand-off cannot drift apart about the same dec
 | `web_dist` | `static_dir` or `<repo>/web/dist` | Where the SPA is, so the static mount and doctor agree. |
 | `router_prefix(slug)` | `/<slug>` | The path a router owns in path mode. A static method, so a router location is computed one way only. |
 | `router_url(slug)` | the router's public URL | Delegated to `app/services/proxy.py`, because the scheme depends on `PUBLIC_URL` and the merged layout's port; two copies of that decision is how a panel ends up advertising `https` on an install that answers `http`. |
+| `panel_listen_address` | `panel_bind_address`, else `bind_address`, else `127.0.0.1` | What the launcher was supposed to hand uvicorn. Doctor compares it with the setting, and the fallback chain is written once instead of in three launchers. |
+| `tunnel_listen_address` | `tunnel_bind_address`, else `bind_address`, else `127.0.0.1` | The address sshd binds, that every `permitlisten=` grants and that every generated vhost proxies to. Every renderer reads this, never the raw field and never a router row - so a change applies to all routers at once. |
+| `proxy_trust_entries` | `trusted_proxies`, plus `panel_listen_address` when that is neither loopback nor a wildcard (brackets stripped) | Peers whose `X-Forwarded-For` is believed. A proxy on this host dialling a non-loopback panel address connects *from* that address, so the configured list alone would stop matching and every client would collapse into one - see [Trap 12](#trap-12-a-non-loopback-panel-address-takes-the-client-address-away). uvicorn's `--forwarded-allow-ips` is a separate list the launcher must widen to match. |
+| `tunnel_dial_address` | `tunnel_listen_address`, with `0.0.0.0`/`::` folded back to `127.0.0.1` | What the health check dials. A wildcard is a bind address, not a destination. |
 | `console_bind_address` | `127.0.0.1` | Always loopback; fixed rather than configurable. |
 | `console_ttl_seconds` | `900` | TTL for the router-side single-use console registration, deliberately independent of the install-token TTL. |
 
@@ -479,13 +517,137 @@ except for `reload_pending` in `/api/v1/stats`. Leave it empty and use the
 `tunnelgate-nginx-reload.path` unit, which runs as root and validates with `nginx -t` first. The
 same applies to compose, where the nginx service watches the file.
 
+### Trap 11: a non-loopback tunnel address silently stays on loopback
+
+Setting `TUNNELGATE_TUNNEL_BIND_ADDRESS` to a LAN address is half a change, and the half that is
+missing has no error message. sshd's `GatewayPorts no` - the value the shipped drop-in sets -
+**discards** a `permitlisten=` address that is not loopback and binds `127.0.0.1` instead. The
+authorized_keys line is still valid, the router still authenticates, the tunnel still comes up, and
+`ss -ltn` still shows the listener - on `127.0.0.1`. Nothing reports that the address you set was
+dropped, and the only way to notice is to look at where the listener actually landed.
+
+The address takes effect only when sshd runs `GatewayPorts clientspecified`. That value binds
+exactly the address the key line was granted and still refuses any other address the client asks
+for, so it does not widen what a router may do - it makes `permitlisten=` mean what it says. Both
+halves are required:
+
+```bash
+# 1. sshd must honour the permitlisten address
+sed -i 's/^GatewayPorts no/GatewayPorts clientspecified/' /etc/ssh/sshd_config.d/tunnelgate.conf
+sshd -t && systemctl reload ssh
+
+# 2. the environment must name the address
+TUNNELGATE_TUNNEL_BIND_ADDRESS=10.20.30.41
+```
+
+Two more things follow from the same change. First, the ports become reachable on that interface,
+so a firewall rule that this document otherwise tells you is never needed becomes required: allow
+the tunnel pool from the networks that should reach the routers, and drop it from everywhere else.
+Moving the address without the rule publishes every router's LuCI on that network. Second, the
+value has to be a bare address and is validated at startup: a URL and a path are refused outright,
+a value containing `:` must parse as an IPv6 literal, and anything else must look like a host name.
+An `address:port` pair fails, because a half-parsed address is worse than a rejected one - the
+port here belongs to the router's pool, not to the setting.
+
+An IPv6 literal is written bare in the environment and is bracketed when it is rendered:
+`TUNNELGATE_TUNNEL_BIND_ADDRESS=fd00::41` becomes `permitlisten="[fd00::41]:20001"`. A
+`permitlisten="fd00::41:20001"` is not parseable, and sshd rejects the **entire key line** with
+`bad key options` - so not just that listener but every router fails, and the only symptom on the
+router is `Permission denied (publickey)`. The app brackets the address for you; do not write the
+brackets in the environment, where they are unwrapped anyway.
+
+The panel side needs no migration: the address in force is the setting alone, and
+`services/keys.py`, the bootstrap exchange and the vhost renderer all read
+`tunnel_listen_address` directly. Rows created before the setting existed carry
+`127.0.0.1` in `Router.bind_address`, and that column is a record, not an input, so it changes
+nothing and cannot pin a router to the old address. That column is also not client-editable -
+`RouterUpdate` accepts `name`, `group_name`, `notes` and `http_port` only - so it cannot express a
+per-router override; honouring it would be exactly the bug that made the setting a no-op on an
+upgraded database.
+
+Moving the setting on a live fleet is still not a single edit, because the router holds the other
+half. The installer writes the address the exchange returned into the router's UCI
+(`option bind_address`) and the agent asks for exactly that on every `-R`; a heartbeat does not
+update it. Meanwhile `authorized_keys` is rendered for all routers at once, and it is rewritten
+whenever any exchange or revoke happens - a new router, a `rotate-key`, a deletion. So the first
+such event after the change rewrites every grant to the new address while every installed agent
+still requests the old one, sshd refuses the mismatch, and `remote port forwarding failed`
+appears on routers that were working a minute earlier. Treat this as an install-time decision: set
+it before the fleet is installed, or move routers in batches by installing them again with a fresh
+token (`rotate-key` hands out a new install command), which rewrites the grant, the vhost and the
+agent's `-R` together. To find the routers still on the old address, ask doctor: with a
+non-loopback tunnel address it lists them under "installed routers" by slug, and that list is the
+work queue - the panel cannot see what a router is actually sending, only what it was last handed.
+
+Setting the address to a wildcard - `0.0.0.0` or `::` - is a different move, not a bigger version
+of the same one. sshd binds every interface, and the panel then folds the value back to
+`127.0.0.1` for its own health dial (`tunnel_dial_address`), because a wildcard is something to
+bind, not something to dial. It also widens the listeners as far as they can go, which is what
+the firewall rule then has to compensate for.
+
+`app.cli doctor` reports all of this. Under "tunnel listener" it reads the effective
+`GatewayPorts` value from `sshd -T` and compares it with the setting: a non-loopback address that
+sshd will discard is a failure naming both halves to fix, and an address sshd will honour is an
+`OK` followed by a "tunnel firewall" warning that the port range is reachable there. It then
+continues into "installed routers", which lists by slug the routers that were handed a different
+address than the one now in force - the work queue for the previous paragraph.
+
+### Trap 12: a non-loopback panel address takes the client address away
+
+The panel has two ways of being reached and they disagree about who the client is. On the
+default install nginx dials `127.0.0.1:8080`, so the socket peer is loopback - trusted - and
+`X-Forwarded-For` is believed. Move the panel off loopback with
+`TUNNELGATE_PANEL_BIND_ADDRESS` and a proxy **on the same host** dialling that address
+connects *from* that address: the kernel sources a local connection from the address being
+dialled, so the peer is now, say, `10.20.30.41`, not `127.0.0.1`. Measured on this box with
+a real uvicorn behind a real proxy; it is not a guess.
+
+Both trust lists then stop matching, and neither says a word:
+
+- **the app** - `TUNNELGATE_TRUSTED_PROXIES` (default `127.0.0.1,::1`) no longer contains
+  the peer, so `app/forwarded.py` returns the socket peer and ignores the header. Every
+  audit row records the panel's own address, and the login rate limiter serves **one bucket
+  for the whole internet** - one attacker can lock out every operator, and nobody can be
+  identified from the log.
+- **uvicorn** - `--forwarded-allow-ips` is a second, independent list read by
+  `ProxyHeadersMiddleware` before the app ever sees the request. Even with the app fixed,
+  leaving this flag at its loopback default discards the header in the ASGI scope.
+
+The app half needs no action: `Settings.proxy_trust_entries` adds the panel's own listen
+address to the configured list automatically, and deliberately does not trust the wildcard
+(`0.0.0.0`/`::` is not a peer) or a loopback spelling. The uvicorn half is the launcher's,
+and both shipped launchers derive it from the same address:
+
+```bash
+# deploy/systemd/tunnelgate.service, inside the /bin/sh body
+ADDR="${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}"
+TRUSTED="127.0.0.1,::1"
+case "$ADDR" in
+    "127.0.0.1" | "::1" | "0.0.0.0" | "::" | "") ;;
+    *) TRUSTED="127.0.0.1,::1,$(printf %s "$ADDR" | tr -d '[]')" ;;
+esac
+exec ... uvicorn app.main:app --host "..." --proxy-headers --forwarded-allow-ips "$TRUSTED"
+```
+
+The brackets are stripped because uvicorn splits the flag on commas and matches addresses
+textually: a `[::1]` entry never matches the `::1` it compares against.
+
+So the trap is only reachable with a hand-written command line, which is exactly where nothing
+else would tell you. `app.cli doctor` reports it under **proxy trust**: `OK` and one line when
+the panel is on loopback, a **warning** naming the address when it is not - including the
+wildcard, which is not loopback - with a fix that says to widen
+`--forwarded-allow-ips` to match or, if no proxy sits in front of the panel at all, to close
+the port instead. Trusting the panel's own address is safe in the direction that matters: a
+remote client cannot make its source address be the panel's, so it cannot borrow the entry.
+
 ## Checking a deployment
 
 `app.cli doctor` validates this whole surface - data dir, database, `authorized_keys` path and
-mode, sshd reachability, both port pools, nginx and its modules, the route include and its context,
-the reload command, the cookie flags, the public origin, the slug namespace, the version and the
-secret key. It exits non-zero on a blocking problem and prints the fix. Run it after any change to
-this file, before looking anywhere else.
+mode, sshd reachability, both port pools, the listen-address split, the routers still on an old
+tunnel address, nginx and its modules, the route include and its context, the reload command, the
+cookie flags, the public origin, the slug namespace, the version and the secret key. It exits
+non-zero on a blocking problem and prints the fix. Run it after any change to this file, before
+looking anywhere else.
 
 ```bash
 sudo -u tunnelgate /opt/tunnelgate/.venv/bin/python -m app.cli doctor

@@ -41,7 +41,7 @@ flowchart LR
         DB[("SQLite/PostgreSQL")]
         PROXY["Proxy driver<br/>(nginx routes file)"]
         AKEYS[/"authorized_keys<br/>(tunnel user)"/]
-        L1["127.0.0.1:200xx<br/>LuCI listeners"]
+        L1["200xx<br/>LuCI listeners<br/>(tunnel bind addr)"]
         L2["127.0.0.1:25xxx<br/>console listeners"]
         SSHD[sshd :2222<br/>Match user tunnelgate]
     end
@@ -56,7 +56,7 @@ flowchart LR
     NG -- "proxy_pass (LuCI)" --> L1
     NG -- "wss↔ssh (console)" --> API
     API --> DB
-    API -- "dial loopback:console_port" --> L2
+    API -- "dial console_bind_address:console_port" --> L2
     MON --> DB
     MON --> L1
     MON -- "render + reload" --> PROXY
@@ -74,6 +74,12 @@ Two independent planes meet at the panel:
 * **Data plane** - SSH reverse tunnels. Carries the actual LuCI HTTP traffic and the console
   shell bytes. The panel never proxies LuCI itself: nginx does, so a 30 MB firmware download
   through LuCI does not touch the Python process.
+
+The two planes also answer to different addresses. uvicorn binds the panel socket on
+`panel_listen_address`; sshd binds the tunnel listeners on `tunnel_listen_address`; the console
+listeners are fixed on `127.0.0.1`. Both of the first two resolve to `127.0.0.1` on the shipped
+install and can be separated, which is what makes a proxy on another host possible without also
+publishing the tunnel ports (see [CONFIGURATION.md](CONFIGURATION.md) "Listen sockets").
 
 ## 3. Why a reverse tunnel and not WireGuard/Tailscale/Cloudflare
 
@@ -111,7 +117,7 @@ sequenceDiagram
     API-->>R: {ssh:{host,port,user,host_key_fingerprint},<br/>tunnel:{remote_port}, console:{...},<br/>private_key, api_token}
     Note over API: The ed25519 private key is generated here,<br/>returned once, and never stored.
     R->>R: verify server host key fingerprint, write key 0600,<br/>install procd service, start tunnel
-    R->>API: ssh -R 127.0.0.1:<port>:127.0.0.1:80 (outbound, port 22 or 2222)
+    R->>API: ssh -R <tunnel bind addr>:<port>:127.0.0.1:80<br/>(outbound, port 22 or 2222; the bind addr is 127.0.0.1 by default)
     API->>API: monitor: ss sees the listener, health check against LuCI
     API->>DB: status=online, RouterRuntime.tunnel_present=true
     R->>API: POST /{id}/heartbeat every 60 s (X-Api-Token)
@@ -436,7 +442,10 @@ stateDiagram-v2
 
 ## 8. Port management
 
-Two independent pools, both loopback-only:
+Two independent pools. Both listen on `127.0.0.1` on the shipped install: the console pool always
+(its address is fixed in the app), the tunnel pool because `TUNNELGATE_TUNNEL_BIND_ADDRESS` is
+unset. Setting that variable moves the tunnel pool onto another interface - and then the ports
+are reachable there.
 
 | Pool | Default range | Purpose |
 |---|---|---|
@@ -514,7 +523,8 @@ erDiagram
 ## 11. Scaling to 100+ routers
 
 * One SSH connection per router costs ~1 process (`sshd -R`) and a few hundred KB. 500 routers
-  is ~1 GB of sshd processes and 500 loopback listeners - comfortable on a 2 vCPU / 4 GB VPS.
+  is ~1 GB of sshd processes and 500 listeners - comfortable on a 2 vCPU / 4 GB VPS. They are on
+  whatever address the tunnel pool is bound to, loopback by default.
 * The monitor polls with a **single** `ss` invocation per cycle and health-checks only listening
   ports, with a bounded concurrency of 16; a dead router costs one 3 s timeout at most.
 * The panel list endpoint is paginated and returns counters from one aggregate query; the SPA

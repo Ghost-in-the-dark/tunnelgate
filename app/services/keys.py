@@ -28,7 +28,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..config import Settings, get_settings, utcnow
+from ..config import Settings, bracket_address, get_settings, utcnow
 from ..models import Router
 from ..schemas import ConsoleRegistration
 from ..security import (
@@ -94,13 +94,26 @@ def _line_for_router(router: Router, settings: Settings) -> str | None:
         return None
     if not router.remote_port:
         return None
-    bind = router.bind_address or settings.bind_address
+    # The TUNNEL listener address comes from the setting ALONE, never from the row.
+    #
+    # The row has a bind_address column whose default is "127.0.0.1", so every router created
+    # before this setting existed carries that literal. Reading it here made the whole setting a
+    # no-op on an upgraded database: the key line said permitlisten="127.0.0.1:<port>" while sshd
+    # ran GatewayPorts clientspecified, the agent asked for the LAN address, sshd refused it, and
+    # the only symptom was a router that never came online. The column is a record of what a
+    # router was handed at its last exchange, not an input to the renderer - it is not editable
+    # through the API (RouterUpdate has no such field), so it cannot express an override anyway.
+    # The console listener stays on loopback regardless, because its other end is the panel
+    # dialling in from this same host and it must never be reachable from elsewhere.
+    bind = settings.tunnel_listen_address
     extra = ""
     console_port = getattr(router, "console_port", None)
     if console_port and settings.console_enabled:
         # Second listener: panel loopback -> router dropbear. Added as an extra option because
         # authorized_key_line takes a single bind address for the tunnel listener.
-        extra = f'permitlisten="{settings.console_bind_address}:{int(console_port)}"'
+        extra = (
+            f'permitlisten="{bracket_address(settings.console_bind_address)}:{int(console_port)}"'
+        )
     try:
         return authorized_key_line(
             router.public_key,

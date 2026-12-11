@@ -135,7 +135,7 @@ The original line started with `restrict`. OpenSSH expands `restrict` to
 `no-port-forwarding,no-agent-forwarding,...,no-pty,no-user-rc`, and `permitlisten` is checked
 **after** that blanket denial, so a line with both `restrict` and `permitlisten` refuses every
 forward: `ssh -R` fails with "remote port forwarding failed for listen port N". Reproduced
-against OpenSSH 10.2 with a throwaway sshd before this contract was amended. The line now
+against OpenSSH 10.0p2 with a throwaway sshd before this contract was amended. The line now
 spells the restrictions out and keeps `permitlisten` effective:
 
 ```

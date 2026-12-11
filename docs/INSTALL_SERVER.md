@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.3.0/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.3.0
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.3.1/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.3.1
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -527,9 +527,12 @@ dropped, and without the environment change sshd is merely permitted to do what 
 `sshd -T` reports, and - once the two agree - warns under "installed routers" about every router
 that was installed under the previous address and still asks for it.
 
-Note that `app.cli doctor`'s "sshd drop-in" check looks for this file's literal
-`GatewayPorts no`, so a drop-in rewritten to `clientspecified` has to be verified with
-`sshd -T` rather than that line.
+`app.cli doctor` reads this file and accepts either `GatewayPorts no` or
+`clientspecified`, so a rewrite to the value your layout needs does not trip the check; it
+fails on `yes` (a wildcard bind no `permitlisten` address matches, which would also put every
+router's LuCI on every interface) and on a file with no `GatewayPorts` line at all, so the mode
+is never guessed. Whether the file and the running daemon agree is the separate
+"tunnel listener" check, which compares the setting with `sshd -T`.
 
 **Validate before reloading.** A syntax error in a `Match` block can lock you out:
 
@@ -1167,7 +1170,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.3.0
+  | sudo sh -s -- --ref v1.3.1
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1204,7 +1207,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.3.0
+git fetch --tags && git checkout v1.3.1
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

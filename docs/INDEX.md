@@ -9,8 +9,11 @@ audit trail; the router runs a POSIX `sh` agent kept alive by procd. Access is p
 `https://<gateway>/<slug>/` (path mode, needs one ordinary certificate) - see
 [docs/ARCHITECTURE.md §5.1](ARCHITECTURE.md) for the trade.
 
-This page is the map. Every document in the repository is listed below, with the question it
-answers; if you already know your symptom, jump to [Task to document](#task-to-document).
+If you arrived from the repository front page and want the guided version - screenshots, the
+feature tables, the install walkthrough and the deliberate limits - read
+[docs/README.md](README.md) first. This page is the map: every document in the repository is
+listed below with the question it answers; if you already know your symptom, jump to
+[Task to document](#task-to-document).
 
 ## Start here
 
@@ -49,7 +52,8 @@ answers; if you already know your symptom, jump to [Task to document](#task-to-d
 
 | Document | Read this when |
 |---|---|
-| [README.md](../README.md) | you want the pitch, the quick start and the deliberate limits in one page |
+| [README.md](README.md) | you want the guided tour: screenshots, feature tables, install walkthrough, repository layout and the twelve known limitations |
+| [../README.md](../README.md) | you only want the front page: what it is, one install command, and where the documentation is |
 | [docs/INSTALL_SERVER.md](INSTALL_SERVER.md) | you are installing, moving or reconfiguring the panel host, or running it behind a proxy/load balancer |
 | [docs/CONFIGURATION.md](CONFIGURATION.md) | you need the meaning, default or failure mode of any `TUNNELGATE_` setting |
 | [docs/INSTALL_ROUTER.md](INSTALL_ROUTER.md) | you are onboarding, upgrading or removing the agent on a router |

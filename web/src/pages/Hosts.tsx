@@ -231,6 +231,9 @@ export function HostsPage() {
 
           {/* ------------------------------------------------- KPI row */}
           <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {/* The Total card CLEARS the status filter rather than applying one, so it never
+                carries the "filtered" badge: 'all' is the unfiltered state, not a selection.
+                Passing active={statusFilter === 'all'} made the default view look filtered. */}
             <Kpi
               label="Total Routers"
               value={totals.total}
@@ -239,7 +242,7 @@ export function HostsPage() {
               tone="accent"
               progress={totals.total ? (totals.online / totals.total) * 100 : 0}
               onClick={() => setStatusFilter('all')}
-              active={statusFilter === 'all'}
+              active={false}
             />
             <Kpi
               label="Needs Attention"

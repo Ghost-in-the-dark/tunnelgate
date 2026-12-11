@@ -678,8 +678,9 @@ def test_install_command_verifies_by_default() -> None:
     --no-check-certificate, and no comment line explaining a policy they never opted into.
     """
     command = _install_command()
-    assert " -k " not in command
-    assert "--no-check-certificate" not in command
+    fetchers = _fetcher_lines(command)
+    assert " -k " not in fetchers
+    assert "--no-check-certificate" not in fetchers
     assert not command.startswith("#")
     assert "TLS certificate verification is OFF" not in command
 
@@ -739,6 +740,21 @@ def _install_sentinel() -> str:
     return bootstrap_service.INSTALL_SENTINEL
 
 
+def _fetcher_lines(command: str) -> str:
+    """Only the two lines that carry the fetcher flags.
+
+    The token is 43 random base64url characters and its alphabet includes '-', so a whole-command
+    search for "-k" hits the token itself about 1.1% of runs: `"-k" not in command` failed on a
+    perfectly correct strict command and read as a certificate-verification regression. Search the
+    lines that decide TLS, never the token.
+    """
+    return "\n".join(
+        line
+        for line in command.splitlines()
+        if "command -v curl" in line or "command -v wget" in line
+    )
+
+
 @pytest.mark.parametrize("verify_tls", [True, False])
 def test_the_install_command_stays_valid_posix_shell_in_both_modes(verify_tls) -> None:
     """sh -n both ways: a comment line or an extra flag must not break busybox ash."""
@@ -788,11 +804,13 @@ def test_clearing_the_row_restores_the_strict_command(api, admin_client) -> None
     with session_scope() as db:
         agent_endpoint.save(db, "https", "self.example.com", None, verify_tls=False)
         db.commit()
-    assert "-k" in api.create_router("Before Reset")["install_command"]
+    assert "-k" in _fetcher_lines(api.create_router("Before Reset")["install_command"])
 
     admin_client.delete("/api/v1/settings/agent-endpoint")
 
     command = api.create_router("After Reset")["install_command"]
-    assert "-k" not in command
-    assert "--no-check-certificate" not in command
+    fetchers = _fetcher_lines(command)
+    assert fetchers, "the install command must still carry a fetch line"
+    assert "-k" not in fetchers
+    assert "--no-check-certificate" not in fetchers
     assert not command.startswith("#")

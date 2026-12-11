@@ -8,6 +8,122 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.3.1] - 2026-12-11
+
+A patch release that answers the one deployment question 1.3.0 could not, and takes the
+documentation defect seriously: since the README split the front page had been doing the tour's
+job. The theme is again one sentence, but about sockets rather than origins - **the panel and the
+tunnels are two different addresses**, and treating them as one meant moving either moved both.
+
+### Added
+
+- **The panel and the SSH tunnel listeners bind separately.** `TUNNELGATE_BIND_ADDRESS` named one
+  address for two sockets with opposite requirements: the panel wants to be reachable from the
+  reverse proxy and from nowhere else, while the tunnel listeners are opened by sshd on behalf of
+  every router and are the only reason that port range is exposed at all.
+  `TUNNELGATE_PANEL_BIND_ADDRESS` and `TUNNELGATE_TUNNEL_BIND_ADDRESS` now name each one. The old
+  variable is still read as the fallback for both, so an existing env file behaves exactly as
+  before; `quick-install.sh` gained `--panel-bind` / `--tunnel-bind`, and both resolved addresses
+  are shown read-only on the Settings page.
+- **`quick-install.sh` rejects a malformed bind address instead of installing it.** A scheme, a path,
+  a `host:port` and leading whitespace each fail with the flag that is actually meant; the four
+  silent outcomes they used to produce were a vhost pointing at a URL, a listener on the wrong
+  port, and an sshd option it would discard.
+- **A warning when the tunnel pool is not loopback.** A non-loopback `--tunnel-bind` makes the
+  installer say, at the end of the run, that it added **no** firewall rule and that the sshd
+  drop-in must become `GatewayPorts clientspecified` - because the shipped
+  `GatewayPorts no` makes sshd ignore a non-loopback `permitlisten` address and bind
+  `127.0.0.1` instead. Nothing else reports that: the router authenticates, the listener exists,
+  and it is on the wrong interface.
+- **`tests/test_listen_addresses.py`** (82 tests) - address resolution, the derived trust list,
+  the four doctor verdicts, sshd drop-in parsing and the health-check dial address, each asserted
+  rather than promised. **`tests/test_quick_install.py`** gained 329 lines that *run* the systemd
+  unit's and the docker entrypoint's shell bodies and compare the derived
+  `--forwarded-allow-ips` for six addresses, instead of matching a string that a comment could
+  satisfy.
+- **`docs/README.md`** - the guided tour, with six real screenshots in `docs/screenshots/`, which
+  is what the front page had become. `tests/test_readme.py` keeps every embedded image on disk,
+  keeps the ASCII diagram's borders aligned, and keeps the two pages linked from both ends.
+
+### Fixed
+
+- **A non-loopback panel address silently disabled the `X-Forwarded-For` trust.** A proxy on the
+  same host dialling a non-loopback panel address presents *that* address as its socket peer -
+  the kernel sources a local connection from the address it dials - so a loopback-only trust list
+  made the panel ignore every forwarded header. Measured on a live uvicorn: a login carrying
+  `X-Forwarded-For: 203.0.113.9` wrote `192.168.88.109` to the audit log before, and the real
+  client address after. The consequence was not cosmetic: every client collapsed into one login
+  rate-limit bucket. `Settings.proxy_trust_entries` now widens the app's list with the panel's own
+  address, and both launchers derive uvicorn's separate `--forwarded-allow-ips` from the same
+  value.
+- **`port_free_in_os` probed the panel address, not the tunnel address,** so the port pool could
+  hand out a port sshd cannot bind there. It also opened `AF_INET` unconditionally: a v6 tunnel
+  address raised `EAFNOSUPPORT`, which the function reports as "port taken", so
+  `allocate_port` refused every new router with `503 no_free_port` while the pool was empty. The
+  socket family now follows the address.
+- **An unbracketed IPv6 `permitlisten` makes sshd reject the whole key line** - the fleet then
+  answers `Permission denied (publickey)`, the same failure class as the 1.0.0
+  `permitopen="none"` defect. Bracketing now happens in exactly one place,
+  `config.bracket_address()`, used by `security.py`, `services/keys.py` and the router agent.
+- **`doctor` required the literal `GatewayPorts no`** in the sshd drop-in, so a drop-in correctly
+  rewritten to `clientspecified` - the value a non-loopback tunnel address needs - failed the
+  check meant to catch problems, while the next check said the address was fine. It now parses
+  the file, accepts `no` and `clientspecified`, fails on `yes` (a wildcard bind that no
+  `permitlisten` address matches) and fails on a missing line rather than guessing the mode.
+- **The router row's `bind_address` was read as configuration** although its column default is
+  `127.0.0.1` and no exchange ever rewrote it, so every database upgraded from an older release
+  pinned its routers to an address their key line never granted. The column is a record now, not
+  an input: the renderer reads the setting. The `local_target` sent to the agent was filled from the
+  panel address too, advertising a target that only exists on the panel host.
+- **The health check dialled the panel address** instead of the tunnel one, so a panel moved to a
+  private interface would have marked every live router unhealthy. It dials
+  `tunnel_dial_address`, which also folds a wildcard bind back to loopback - `0.0.0.0` is
+  something to bind, not something to dial.
+- **The Hosts page rendered a "filtered" badge on its default view.** The Total Routers card
+  clears the status filter rather than selecting a value, so marking it "active" whenever the
+  filter was `all` labelled the unfiltered state as a selection.
+- **The console's recent-sessions panel stayed empty while a shell was open.** The
+  `['console-sessions']` query was never invalidated when the WebSocket came up and only polled
+  every 15 seconds, so the row for the session the operator was typing into appeared after the
+  fact, or not before it closed.
+- **`tests/test_routers.py` could fail on a correct install command about 1% of the time.** The
+  command carries a fresh 43-character base64url token whose alphabet includes `-`, so a search
+  for `-k` across the whole string matched inside the token: measured over 20 000 random tokens,
+  1.185% false failures before and 0 after. The assertion now reads only the fetcher lines, where
+  the flag it is about actually lives.
+- **Documentation corrected where it had drifted from the code:** the OpenSSH version the
+  key-option behaviour was measured against was given as 10.2 in three places while every other
+  document, and this host, says 10.0p2; `docs/INSTALL_SERVER.md` still told the operator that
+  `doctor` requires the literal `GatewayPorts no`, which stopped being true in this release;
+  `docs/CLI.md` described the drop-in check as accepting only that one value; and several
+  sections still pointed at the README for content the tour now owns.
+
+### Changed
+
+- **`README.md` is a front page again** (145 lines, was 257): badges, one screenshot, what it is,
+  a two-box diagram, the quick start and a table of documents. The long version - the guided tour
+  with six screenshots, the feature tables, the repository layout, the assumptions and the twelve
+  known limitations - moved to `docs/README.md` and is linked from both ends.
+- **`deploy/systemd/tunnelgate.service` no longer passes a literal `--forwarded-allow-ips`.**
+  Its `ExecStart` is a compound `/bin/sh` body that resolves the panel address, notes whether it
+  is loopback or a wildcard, and appends it to the trust list only when it has to. The shell has to
+  do it: `EnvironmentFile` always beats `Environment=`, and systemd does not expand `:-` inside
+  `ExecStart`. `deploy/docker/entrypoint.sh` derives the same list, because uvicorn reads
+  `FORWARDED_ALLOW_IPS` from the environment when the flag is absent.
+- **`scripts/update.sh` reads the ExecStart path even when it is `/bin/sh`,** re-extracting the
+  `.venv/bin` binary from the argv, so the guarded restart still finds the right process instead of
+  reporting that it cannot.
+- **`agent/install.sh` and `agent/lib/ssh-loop.sh` bracket an IPv6 bind address** before writing
+  it into `ssh -R`, and read the address from the panel's exchange rather than assuming loopback.
+
+**Upgrade note:** no schema change. Every addition here is configuration, behaviour or
+documentation, so `init-db` has nothing to create and there is no `ALTER TABLE` to run. An
+existing env file that only sets `TUNNELGATE_BIND_ADDRESS` keeps that address for both sockets,
+exactly as before; set the new pair only when you want them to differ. A router installed before
+this release keeps asking for the bind address it was given, and `doctor` lists those routers
+under "installed routers" once the tunnel address has moved - rotate their keys and reinstall
+them, or move the setting at install time.
+
 ## [1.3.0] - 2026-11-27
 
 A security release. Two of the three findings below were not theorised: they were reproduced in a

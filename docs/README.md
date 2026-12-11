@@ -257,7 +257,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.3.0
+  | sudo sh -s -- --ref v1.3.1
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes

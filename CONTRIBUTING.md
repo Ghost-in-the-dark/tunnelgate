@@ -188,7 +188,7 @@ version.
 imports. `web/` is the React + TypeScript + Vite SPA. `tests/` is the pytest suite and `docs/` the
 documents. The full map with a route for each audience is
 [docs/INDEX.md](docs/INDEX.md); the file-by-file inventory is in
-[README.md](README.md#repository-layout).
+[docs/README.md](docs/README.md#repository-layout).
 
 Read [CONTRACT.md](CONTRACT.md) before touching a shared file: it names the modules each owner
 creates, the decisions that are settled, and the write scopes. If a change crosses those lines,

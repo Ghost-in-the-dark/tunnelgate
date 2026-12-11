@@ -167,7 +167,7 @@ def test_every_script_the_documents_pipe_is_published_at_that_tag() -> None:
     """
     for name in ("scripts/quick-install.sh", "scripts/update.sh"):
         assert (REPO / name).is_file(), f"{name} is piped by the docs but missing from the tree"
-    for document in (README, DOCS / "INSTALL_SERVER.md"):
+    for document in (README, DOCS / "README.md", DOCS / "INSTALL_SERVER.md"):
         text = document.read_text()
         for match in re.finditer(r"tunnelgate/(?:main|v\d+\.\d+\.\d+)(/scripts/[\w.-]+\.sh)", text):
             relative = match.group(1).lstrip("/")

@@ -137,7 +137,15 @@ export function ConsolePage() {
             </InlineAlert>
           </div>
         ) : info ? (
-          <ConsoleTerminal info={info} routerId={id} onDisconnectToast={(msg) => toast.info(msg)} />
+          <ConsoleTerminal
+            info={info}
+            routerId={id}
+            onDisconnectToast={(msg) => toast.info(msg)}
+            onOpened={() => {
+              void sessionsQuery.refetch()
+              void infoQuery.refetch()
+            }}
+          />
         ) : null}
 
         <RecentSessions
@@ -255,10 +263,12 @@ function ConsoleTerminal({
   info,
   routerId,
   onDisconnectToast,
+  onOpened,
 }: {
   info: ConsoleInfo
   routerId: string
   onDisconnectToast: (msg: string) => void
+  onOpened: () => void
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -403,6 +413,11 @@ function ConsoleTerminal({
       }
       sendResize()
       term.focus()
+      // The server inserts the ConsoleSession row as the socket comes up, so the "recent
+      // sessions" list behind this terminal is stale the moment we connect: without this it
+      // keeps its empty state while a live shell is on screen. Refetch, do not wait for the
+      // 15 s poll - the user has just done the thing the list is supposed to record.
+      onOpened()
     }
 
     ws.onmessage = (event: MessageEvent) => {

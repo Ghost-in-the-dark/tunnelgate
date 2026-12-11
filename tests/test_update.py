@@ -248,4 +248,7 @@ def test_help_documents_the_refusals_and_the_rollback() -> None:
 def test_docs_point_at_the_update_script() -> None:
     for name, path in (("INSTALL_SERVER.md", INSTALL_DOC), ("OPERATIONS.md", OPERATIONS_DOC)):
         assert "scripts/update.sh" in path.read_text(), f"{name} must document the updater"
+    # The tour moved to docs/README.md, but the front page and the tour both show the updater,
+    # and whichever one a reader lands on has to name the script it tells them to run.
     assert "scripts/update.sh" in README.read_text()
+    assert "scripts/update.sh" in (REPO / "docs" / "README.md").read_text()

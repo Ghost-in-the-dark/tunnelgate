@@ -265,6 +265,21 @@ All of that needs `sub_filter`, so the nginx build must carry `--with-http_sub_m
 reports it as `sub_filter module` and fails when the server binary was built without it (the
 distro `nginx` package includes it).
 
+**LuCI builds some paths twice.** The JSON page environment carries `scriptname`, `resource`,
+`media` and `ubuspath` with every slash escaped, and luci.js derives every URL it emits from
+those values - so the generated location rewrites the escaped JSON too, once per key and once
+per spacing (`":"` and `": "`; the router measured here emits the spaced form). Miss that and
+the page renders its shell and menu but never loads a view, because luci.js keeps calling
+`/cgi-bin/luci/admin/ubus` and `/ubus/` at the gateway root and gets 405.
+
+The same prefix must **not** reach one string: LuCI's status views build their include list
+from a path on disk, `fs.list('/www' + L.resource('view/status/include'))`, so with the prefix
+prepended rpcd answers `NotFoundError`, no include is rendered and the Status page body stays
+empty while everything else loads. `sub_filter` only sees responses, so the generated location
+splices a small script in at `</head>` that patches `XMLHttpRequest.send` to rewrite exactly
+`/www/<slug>/` to `/www/`. The icon URLs are untouched, which matters: stripping the prefix
+from `L.resource` wholesale fixes the include list and breaks all 15 icons instead.
+
 Anything the panel cannot see (JavaScript that builds URLs at runtime, a LuCI app that hard-codes
 a base path) can still escape the prefix; subdomain mode has no such gap. That is why subdomain
 mode remains the default and why switching is a deliberate act, not a fallback. In the merged
@@ -316,10 +331,15 @@ Four properties matter here:
    router vhost* so the resulting `tg_luci` cookie is set on that router's hostname, and
    `tg_luci` names that one router and expires in an hour. Widening `tg_session` to the
    whole domain is still not part of a correct deployment.
-3. **Exactly one cookie reaches the auth subrequest, and none reaches the router.** The snippet
-   forwards `$cookie_tg_luci` in a dedicated header rather than `$http_cookie`, so nothing else
-   the browser holds can influence the gate; the proxied request carries
-   `proxy_set_header Cookie "";`, so LuCI sees neither cookie.
+3. **Exactly one cookie reaches the auth subrequest, and only LuCI's own reaches the router.**
+   The snippet forwards `$cookie_tg_luci` in a dedicated header rather than `$http_cookie`, so
+   nothing else the browser holds can influence the gate. The proxied request rebuilds the
+   `Cookie` header as `sysauth`, `sysauth_http` and `sysauth_https` only - the three names
+   LuCI uses for its own session, with a plain-HTTP and a TLS spelling. A blanket
+   `proxy_set_header Cookie "";` was the earlier behaviour and it was wrong: LuCI signs a
+   visitor in, sets `sysauth_http`, and then has to send it back, so blanking the header made
+   every page load as an anonymous visitor however recently the operator had just authenticated.
+   The panel session is withheld by omission instead of by erasure.
 4. **Fail closed.** `auth_request` treats anything but a 2xx as "deny" and `error_page 401`
    redirects to the panel login. If the panel is down, the router UIs are unreachable rather
    than open. `/__tg/enter` is the one location outside `auth_request`, and it fails closed
@@ -363,8 +383,10 @@ from `routes.conf`. Nothing else changes - the four properties hold in both. Wha
 a compromised router can reach: in the merged layout, the panel's origin.
 
 The `tg_luci` cookie is narrowed to `Path=/<slug>/`, so it is never sent to the panel, to
-another router's prefix, or to the gateway root. The panel hop still drops `Cookie` entirely
-(`proxy_set_header Cookie "";`), so LuCI sees neither the panel session nor the router cookie.
+another router's prefix, or to the gateway root. The panel hop rebuilds `Cookie` from LuCI's
+own session names (`sysauth`, `sysauth_http`, `sysauth_https`) and nothing else, so LuCI sees
+neither the panel session nor the router cookie while still being able to keep the session it
+sets for itself.
 
 ## 6. Console sequence (web shell)
 

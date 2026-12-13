@@ -236,19 +236,25 @@ def authorized_key_line(
     return ",".join(opts) + " " + key
 
 
-def console_authorized_key_line(
-    public_line: str, *, from_address: str = "127.0.0.1", comment: str = "tunnelgate-console"
-) -> str:
+def console_authorized_key_line(public_line: str, *, comment: str = "tunnelgate-console") -> str:
     """authorized_keys line installed ON THE ROUTER for the panel's console key.
 
-    The router side is usually dropbear, which understands only a small option subset
-    (from=, no-port-forwarding, no-agent-forwarding, no-X11-forwarding, no-pty). Anything
-    OpenSSH-specific (no-user-rc, restrict, permitopen) would make dropbear reject the key
-    outright, so the option set is deliberately conservative. The pty is intentionally
-    allowed: an interactive shell is the whole point of this key.
+    The router side is dropbear, which understands only a small option subset (no-pty,
+    restrict, command=, permitopen, permitlisten, environment=, no-port-forwarding,
+    no-agent-forwarding, no-X11-forwarding). Anything outside that set makes dropbear discard
+    the WHOLE line with "Bad public key options" - not merely the unknown option - and the
+    console then never opens while the panel believes the key is installed.
+
+    from= is the trap, and it is why this function takes no address: dropbear does not
+    implement the option at all, although the panel still sends console.allowed_from for
+    informational purposes. Measured on dropbear (OpenWrt 25.x): the same line with
+    from="127.0.0.1" fails publickey auth, and without it opens a shell. Nothing is lost by
+    dropping it - the panel dials the router's console listener on the router's own loopback,
+    so the peer address is already 127.0.0.1 and cannot be spoofed from off the device.
+
+    The pty is intentionally allowed: an interactive shell is the whole point of this key.
     """
     opts = [
-        f'from="{from_address}"',
         "no-port-forwarding",
         "no-agent-forwarding",
         "no-X11-forwarding",

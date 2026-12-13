@@ -214,18 +214,27 @@ tunnels or LuCI access.
 The router's own `authorized_keys` entry for the panel is:
 
 ```
-from="127.0.0.1",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... tunnelgate-console
+no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... tunnelgate-console
 ```
 
-The option set is deliberately conservative: routers run **dropbear**, which understands only
-`from=`, `no-port-forwarding`, `no-agent-forwarding`, `no-X11-forwarding` and `no-pty`. An
-OpenSSH-only option makes dropbear reject the whole key. `no-pty` is **absent** on purpose - an
-interactive shell is the point of this key.
+The option set is deliberately conservative: routers run **dropbear**, whose
+`authorized_keys` parser understands `no-pty`, `restrict`, `command=`, `permitopen`,
+`permitlisten`, `environment=`, `no-port-forwarding`, `no-agent-forwarding` and
+`no-X11-forwarding` - and nothing else. An option dropbear does not know makes it **discard
+the whole line** (`Bad public key options at ...:1`), so the panel's key is refused and the
+console never opens. That is why the list above is short.
 
-`from="127.0.0.1"` works because the connection reaches the router's dropbear through an SSH
-reverse forward: on the router, the peer really is 127.0.0.1. See ARCHITECTURE.md §6. If a
-router has multiple interfaces and you want to be stricter, add `command=` with a shell wrapper
-- not done by default because it breaks `ash` job control.
+There is **no `from=`** here, and that is not an omission. dropbear has never implemented the
+`from=` option; OpenSSH does. An earlier release of TunnelGate wrote `from="127.0.0.1"` on
+this line, which made dropbear throw the key away - measured on dropbear: the line
+with `from=` fails public-key auth, the line without it opens a shell. The restriction is
+unnecessary anyway: the panel reaches the router's console listener through an SSH reverse
+forward that terminates on the router's own loopback, so the peer address is `127.0.0.1` and
+cannot be spoofed from off the device. See ARCHITECTURE.md §6.
+
+`no-pty` is **absent** on purpose - an interactive shell is the point of this key. If you want
+to be stricter, add `command=` with a shell wrapper; that is not the default because it breaks
+`ash` job control.
 
 ## 5. Console-specific risks
 
@@ -360,10 +369,12 @@ What still holds in merged mode, and why it is not a free pass for the router:
 
 * `tg_session` is `HttpOnly`, so script cannot read the cookie value itself - it does not need to,
   the browser sends it;
-* the panel vhost drops the browser `Cookie` header before proxying to a router
-  (`proxy_set_header Cookie ""`), so the router's *server* never receives `tg_session`; a
-  compromised router can act through the victim's browser but cannot lift the session out and
-  reuse it elsewhere;
+* the panel vhost rebuilds the browser `Cookie` header before proxying to a router from LuCI's
+  own session names only (`sysauth`, `sysauth_http`, `sysauth_https`), so the router's *server*
+  never receives `tg_session`; a compromised router can act through the victim's browser but
+  cannot lift the session out and reuse it elsewhere. The narrowing is a *replacement* of the
+  header, not a deletion of it: LuCI sets its own session cookie and must be able to send it
+  back, and erasing the header is what made every router page load as an anonymous visitor;
 * router access is still gated by `auth_request` and the single-use launch ticket, so an
   unauthenticated visitor cannot reach router content either way;
 * `TUNNELGATE_COOKIE_DOMAIN` must stay unset in every layout (§6).
@@ -686,13 +697,15 @@ ship to a log store you cannot rewrite (`journald` + off-host forwarding); the s
 6. **Audit is application-level.** A VPS root attacker can edit the DB. Forward the journal.
 7. **`luci.open` audit is throttled** - bursty access shows one row per minute per user/router,
    not every request.
-8. **The cookie strip only covers panel-generated vhosts.** Both drivers strip it now -
-   `render_nginx()` emits `proxy_set_header Cookie "";` and `render_caddy_route()` emits
-   `"delete": ["Cookie"]` - so a `PROXY_DRIVER=caddy` deployment is no longer weaker than nginx
-   on this point. What remains true: a hand-written vhost, a second proxy added in front of the
-   routers, or anything that bypasses the renderer inherits no strip. The host-only default (§6)
-   is the control that survives all of that; the strip is a second layer. Do not enable
-   `TUNNELGATE_COOKIE_DOMAIN` and rely on the strip.
+8. **The cookie narrowing only covers panel-generated vhosts.** Both drivers do it now -
+   `render_nginx()` emits `proxy_set_header Cookie "sysauth=$cookie_sysauth; ..."` and
+   `render_caddy_route()` sets the same three names from `{http.request.cookie.<name>}` - so a
+   `PROXY_DRIVER=caddy` deployment is no longer weaker than nginx on this point. It is a
+   narrowing, not a strip: the header is rebuilt from LuCI's own session names so the router's
+   UI keeps working, and `tg_session` is withheld by omission. What remains true: a hand-written
+   vhost, a second proxy added in front of the routers, or anything that bypasses the renderer
+   inherits no narrowing. The host-only default (§6) is the control that survives all of that;
+   the narrowing is a second layer. Do not enable `TUNNELGATE_COOKIE_DOMAIN` and rely on it.
 9. **`tg_luci` is a per-router grant, not per-request authorisation.** It is a stateless signed
    cookie (§6) with a 60-minute lifetime: it cannot be revoked individually, it is re-checked
    against the account only (a disabled user is refused), and it keeps working for its full

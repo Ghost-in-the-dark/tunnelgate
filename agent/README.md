@@ -247,7 +247,7 @@ direction. Two things have to be true on the router:
 The line written is the one `app/security.py:console_authorized_key_line` builds, kept
 deliberately to the option subset dropbear understands:
 
-    from="<allowed_from>",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... tunnelgate-console
+    no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... tunnelgate-console
 
 There is **no `no-pty` here on purpose** - an interactive shell is the whole point of this
 key, unlike the tunnel key, which has `no-pty` and `command="/bin/false"`. Neither key
@@ -268,8 +268,10 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 * The public key installed on the panel is restricted with `permitlisten` for exactly the two
   reverse ports, plus `no-pty`, `command="/bin/false"` and `permitopen="127.0.0.1:1"` (`none` is
   an sshd_config-only keyword: as a key option sshd rejects the entire line).
-* The console key the heartbeat installs is restricted with `from="127.0.0.1"` plus
-  `no-port-forwarding`, `no-agent-forwarding` and `no-X11-forwarding`; it keeps a pty
-  because an interactive shell is the point.
+* The console key the heartbeat installs is restricted with `no-port-forwarding`,
+  `no-agent-forwarding` and `no-X11-forwarding`; it keeps a pty because an interactive shell
+  is the point. There is no `from=`: dropbear does not implement that option and discards the
+  whole line when it meets one, which is a console that never opens. The panel still sends
+  `console.allowed_from`; the agent ignores it for that reason.
 * The uninstaller removes only the `tunnelgate-console` line it wrote; other operators'
   keys in `authorized_keys` are untouched.

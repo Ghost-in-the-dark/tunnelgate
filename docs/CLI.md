@@ -247,10 +247,21 @@ Fix: `apt-get install -y iproute2`.
   ignores a loose file under `StrictModes`, so an `0604` copy is a warning with
   `chmod 600`. An absent file is `OK`: it is written when the first router is created.
 
-#### `_check_ssh` - "sshd reachable", "sshd drop-in", "ssh user", then "authorized_keys"
+#### `_check_ssh` - "sshd reachable", "router ssh address", "sshd drop-in", "ssh user", then "authorized_keys"
 
 - **sshd reachable**: a real TCP connect to `TUNNELGATE_SSH_HOST`:`TUNNELGATE_SSH_PORT`.
   Failure: nothing can be installed, because the routers tunnel in here.
+- **router ssh address**: the address a *router* will be told to dial, which is not the one just
+  probed. `Settings.ssh_dial_host` returns a non-loopback `ssh_host` unchanged, and otherwise
+  falls through to the hostname in `TUNNELGATE_PUBLIC_URL`. The check is `OK` either way, with the
+  resolved address in the detail; it is a **warning** only when both are loopback, because then the
+  install command points a router at its own sshd and the installer refuses with
+  `HOST KEY MISMATCH` - a security-shaped error caused by a configuration gap. The fix names
+  `TUNNELGATE_PUBLIC_URL` and `TUNNELGATE_SSH_HOST`.
+  A resolved address that does not answer on `SSH_PORT` from this host is also a warning, worded
+  as uncertainty: a panel behind NAT normally cannot reach its own public name, so only an
+  outside check settles it. The address is probed for this reason - the fallback answers "which
+  name do routers use", not "does SSH answer there".
 - **sshd drop-in**: `/etc/ssh/sshd_config.d/tunnelgate.conf` must contain
   `AllowTcpForwarding remote` and a `GatewayPorts` directive. Present but wrong is a **failure**;
   absent is a warning. The fix line is the `install -m 0644 deploy/sshd/tunnelgate.conf ...

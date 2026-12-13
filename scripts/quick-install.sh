@@ -869,6 +869,13 @@ TUNNELGATE_DB_URL=sqlite:///$DATA_DIR/tunnelgate.db
 TUNNELGATE_DATA_DIR=$DATA_DIR
 
 # --- ssh ----------------------------------------------------------------
+# Doctor probes THIS address from the panel, so loopback is right when sshd shares
+# the host. Routers are never handed it: a loopback value falls through to
+# PUBLIC_URL's hostname, because a router dialling 127.0.0.1 would reach its own
+# dropbear and the installer would refuse with "HOST KEY MISMATCH". If port 22 is
+# NOT reachable at the public name (a proxy that only forwards 443, or a LAN-only
+# fleet), set this to an address routers CAN reach - that is the one case where it
+# must not stay 127.0.0.1.
 TUNNELGATE_SSH_HOST=127.0.0.1
 TUNNELGATE_SSH_USER=tunnelgate
 TUNNELGATE_AUTHORIZED_KEYS_PATH=$AUTHORIZED_KEYS
@@ -1327,6 +1334,8 @@ TunnelGate is installed on this host.
   through nginx (your proxy forwards here)   http://<this host>:$HTTP_PORT
   panel listens on                           $PANEL_BIND:$PANEL_PORT  (nginx dials $PANEL_DIAL)
   tunnel listeners bind                      $TUNNEL_BIND (sshd, ports 20000-30000)
+  routers dial ssh at                        $HOST:22  (from PUBLIC_URL; the environment file
+                                             keeps ssh host at 127.0.0.1 for doctor's own probe)
   public name                                $PUBLIC_URL
   routers                                    $SUMMARY_ROUTERS
   admin user                                 admin
@@ -1393,6 +1402,12 @@ $SUMMARY_SECURITY
   * The audit log records the address your proxy reports. With --proxy-hops 1 that is
     the proxy's own, which is unforgeable but shared by every client.
 $SUMMARY_TUNNEL
+  * Routers dial ssh at $HOST:22 - the public name, which is right only if port 22 is
+    reachable there. If your proxy forwards just 80/443, or the fleet is LAN-only, set
+    the ssh host setting in $ENV_FILE to an address routers CAN reach (a LAN address is
+    a perfectly good answer) and restart $SERVICE. Leaving it loopback is not an option
+    the panel silently works around: a router told to dial 127.0.0.1 reaches its OWN
+    sshd and the install fails on the host-key pin with "HOST KEY MISMATCH".
   * Back up, separately and together: $DATA_DIR/tunnelgate.db,
     $DATA_DIR/.ssh/authorized_keys, and TUNNELGATE_SECRET_KEY from $ENV_FILE.
     Losing the secret key invalidates every stored console key.

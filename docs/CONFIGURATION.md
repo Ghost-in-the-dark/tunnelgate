@@ -200,7 +200,7 @@ listeners; these settings tell it where that file is and how to reach sshd.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TUNNELGATE_SSH_HOST` | `127.0.0.1` | Where sshd is, for doctor's reachability probe. The panel does not dial it to run tunnels. |
+| `TUNNELGATE_SSH_HOST` | `127.0.0.1` | Where sshd is, for doctor's own reachability probe. The panel does not dial it to run tunnels. **This is not what routers are told to dial** — see `ssh_dial_host` below, and [Trap 13](#trap-13-a-loopback-ssh-host-points-every-router-at-itself). |
 | `TUNNELGATE_SSH_PORT` | `22` | sshd port for the same probe. |
 | `TUNNELGATE_SSH_USER` | `tunnelgate` | The system account that holds the forwards. Every key line is constrained to it. |
 | `TUNNELGATE_SSH_HOST_KEY_PATH` | `/etc/ssh/ssh_host_ed25519_key.pub` | Host key whose fingerprint the installer pins for the router. |
@@ -324,6 +324,7 @@ renderers, the API and the launch hand-off cannot drift apart about the same dec
 | `tunnel_listen_address` | `tunnel_bind_address`, else `bind_address`, else `127.0.0.1` | The address sshd binds, that every `permitlisten=` grants and that every generated vhost proxies to. Every renderer reads this, never the raw field and never a router row - so a change applies to all routers at once. |
 | `proxy_trust_entries` | `trusted_proxies`, plus `panel_listen_address` when that is neither loopback nor a wildcard (brackets stripped) | Peers whose `X-Forwarded-For` is believed. A proxy on this host dialling a non-loopback panel address connects *from* that address, so the configured list alone would stop matching and every client would collapse into one - see [Trap 12](#trap-12-a-non-loopback-panel-address-takes-the-client-address-away). uvicorn's `--forwarded-allow-ips` is a separate list the launcher must widen to match. |
 | `tunnel_dial_address` | `tunnel_listen_address`, with `0.0.0.0`/`::` folded back to `127.0.0.1` | What the health check dials. A wildcard is a bind address, not a destination. |
+| `ssh_dial_host` | `ssh_host` when that is not loopback, else the hostname of `public_url`, else `ssh_host` unchanged | What a **router** is told to dial, which is not the same question as where doctor looks. A loopback `ssh_host` baked into an install command makes the router dial its own sshd and refuse with `HOST KEY MISMATCH` — see [Trap 13](#trap-13-a-loopback-ssh-host-points-every-router-at-itself). |
 | `console_bind_address` | `127.0.0.1` | Always loopback; fixed rather than configurable. |
 | `console_ttl_seconds` | `900` | TTL for the router-side single-use console registration, deliberately independent of the install-token TTL. |
 
@@ -639,6 +640,55 @@ wildcard, which is not loopback - with a fix that says to widen
 `--forwarded-allow-ips` to match or, if no proxy sits in front of the panel at all, to close
 the port instead. Trusting the panel's own address is safe in the direction that matters: a
 remote client cannot make its source address be the panel's, so it cannot borrow the entry.
+
+## Trap 13: a loopback `ssh_host` points every router at itself
+
+The documented install shape sets `TUNNELGATE_SSH_HOST=127.0.0.1`, because sshd and the panel
+share a host. That value is correct for doctor, which connects to it from this machine, and it
+is wrong for the install command, which is run on a customer network where `127.0.0.1` is the
+router.
+
+The panel therefore never hands `ssh_host` to a router. `Settings.ssh_dial_host` resolves the
+address separately:
+
+* a non-loopback `ssh_host` is used as it is — naming a separate SSH front end is legitimate;
+* a loopback or wildcard `ssh_host` falls through to the hostname in `TUNNELGATE_PUBLIC_URL`,
+  which is an address the operator has already published;
+* if there is no public origin either, the loopback value comes back unchanged and doctor
+  reports it as a warning rather than the panel issuing a command that cannot work.
+
+**The symptom is not an error message.** A router told to dial `127.0.0.1:22` reaches its own
+dropbear, which answers with its own host key, and the installer refuses:
+
+```text
+[tunnelgate] error: HOST KEY MISMATCH for 127.0.0.1:22: the host answered, but no key it
+offered has fingerprint SHA256:t0B6mHRlnWwDPvuILOCqPq+BP+tH99Fday8SRXj2AXk. Refusing to continue
+```
+
+That reads as a machine in the middle, and it is the install-time equivalent of a MITM alert —
+the most alarming possible wording for a configuration typo. Note what the message does *not*
+say: the fingerprint it lists is the panel's real key, and the router is comparing it against
+its own.
+
+**The fallback is a name, so the name must carry port 22.** Falling through to
+`TUNNELGATE_PUBLIC_URL` answers "which name do routers already use", not "does SSH answer there".
+A panel behind a proxy that only forwards 443 gets a public name whose port 22 is closed - the
+install then fails at the tunnel step instead of the host-key pin, which is a better error but
+still an error. So:
+
+1. Set `TUNNELGATE_PUBLIC_URL` to the panel's public origin **when port 22 is reachable at that
+   name**. Nothing else is needed; the install command picks the hostname up automatically.
+2. Otherwise set `TUNNELGATE_SSH_HOST` to an address routers can reach. On a LAN-only fleet this
+   is the panel's LAN address, and it is the correct answer even though it looks less tidy than
+   the public name: routers on 192.168.1.0/24 dial `192.168.1.178`, not a name that resolves to
+   an edge where nothing listens on 22.
+3. If neither is possible, fix the install command by hand — but a router dialling loopback
+   never works, so this is a stopgap.
+
+Doctor probes the resolved address and downgrades the `OK` to a warning when it does not answer
+from the panel. A panel behind NAT usually cannot reach its own public name (hairpinning), so
+that warning is phrased as uncertainty rather than a verdict - check from outside the network
+before acting on it.
 
 ## Checking a deployment
 

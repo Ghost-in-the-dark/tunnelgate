@@ -8,6 +8,7 @@ import re
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +22,11 @@ SLUG_RE = r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"
 # with something attached, and both would end up interpolated into an authorized_keys line
 # that sshd then discards whole - the fleet stops authenticating and nothing logs it.
 _HOSTISH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+
+# Addresses that mean "this host" and therefore cannot be dialled from anywhere else. Used
+# both by ssh_dial_host (is the configured sshd address reachable from a router?) and by the
+# doctor check that reports the same question, so the two can never drift apart.
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost", "0.0.0.0", "::")
 
 
 def bracket_address(address: str) -> str:
@@ -458,6 +464,39 @@ class Settings(BaseSettings):
         if own and own not in ("127.0.0.1", "::1", "0.0.0.0", "::") and own not in entries:
             entries.append(own)
         return entries
+
+    @property
+    def ssh_dial_host(self) -> str:
+        """The sshd address a ROUTER should dial, which is not always ssh_host.
+
+        ssh_host is meant for this host's own probes (doctor connects to it), and the
+        documented install shape sets it to 127.0.0.1 because sshd runs beside the panel.
+        Handing that to a router is the same defect environment_endpoint() already fixed for
+        HTTP: the value is baked into the install command, and 127.0.0.1 on a customer network
+        is the ROUTER's own dropbear. The host then answers, offers its own key, and the
+        installer refuses with HOST KEY MISMATCH - a security alert for a configuration typo.
+
+        So a loopback ssh_host falls through to TUNNELGATE_PUBLIC_URL's hostname, which is the
+        address an operator already published and the same one routers reach the panel on.
+        A non-loopback ssh_host is returned untouched: naming a separate SSH front end is a
+        legitimate shape and must not be overridden.
+
+        Nothing here can invent an address. With no public origin configured this returns the
+        loopback value, and doctor reports it rather than the panel handing out a command that
+        cannot work.
+        """
+        host = str(self.ssh_host or "").strip().strip("[]")
+        if host not in LOOPBACK_HOSTS:
+            return host
+        raw = str(self.public_url or "").strip()
+        if raw:
+            try:
+                public_host = urlsplit(raw).hostname
+            except ValueError:
+                public_host = None
+            if public_host and public_host not in LOOPBACK_HOSTS:
+                return public_host
+        return host
 
     @property
     def tunnel_dial_address(self) -> str:

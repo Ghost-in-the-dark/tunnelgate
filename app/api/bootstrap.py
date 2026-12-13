@@ -187,7 +187,11 @@ def _ssh_endpoint(settings) -> SshEndpoint:
         except Exception:  # a malformed key file must not break onboarding
             log.warning("configured SSH host key at %s is unparsable", settings.ssh_host_key_path)
     return SshEndpoint(
-        host=settings.ssh_host,
+        # NOT settings.ssh_host: that one is for this host's own probes and is loopback on
+        # the documented install shape. A router handed 127.0.0.1 dials its OWN dropbear,
+        # which answers with its own key, and the installer correctly refuses with HOST KEY
+        # MISMATCH. ssh_dial_host falls through to the public origin for exactly that case.
+        host=settings.ssh_dial_host,
         port=int(settings.ssh_port),
         username=settings.ssh_user,
         host_key_fingerprint=fingerprint,

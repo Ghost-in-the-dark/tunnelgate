@@ -88,6 +88,27 @@ def test_exchange_hands_out_the_private_key_once(api, client, db):
     assert again.json()["error"]["code"] == "invalid_token"
 
 
+def test_the_exchange_never_hands_a_router_a_loopback_address(api, settings):
+    """The live failure: a router dialled 127.0.0.1, met its OWN dropbear, and the installer
+    refused with HOST KEY MISMATCH. ssh_host stays loopback (doctor probes it there); what the
+    router is told has to be the published origin."""
+    settings.public_url = "https://gate.example.com"
+    created = api.create_router("Public Origin")
+    body = api.exchange(created["bootstrap_token"]).json()
+    assert settings.ssh_host == "127.0.0.1", "the local probe address is not the router's"
+    assert body["ssh"]["host"] == "gate.example.com"
+    # The fingerprint is still the panel's own key, so the only wrong half was the name.
+    assert body["ssh"]["host_key_fingerprint"]
+
+
+def test_an_explicit_ssh_host_still_reaches_the_router(api, settings):
+    settings.public_url = "https://gate.example.com"
+    settings.ssh_host = "10.1.1.5"
+    created = api.create_router("Separate SSH")
+    body = api.exchange(created["bootstrap_token"]).json()
+    assert body["ssh"]["host"] == "10.1.1.5"
+
+
 def test_exchange_returns_ssh_tunnel_and_console_specs(api):
     created = api.create_router("Specified")
     body = api.exchange(created["bootstrap_token"]).json()

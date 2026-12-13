@@ -476,9 +476,12 @@ TUNNELGATE_SSH_USER=tunnelgate
 TUNNELGATE_SSH_HOST=127.0.0.1
 ```
 
-Keep `ssh_host` at `127.0.0.1` unless you split the panel and sshd onto different hosts: routers
-connect to whatever value you put here, and the DNS record for `panel.example.com` already points
-at this machine.
+Keep `ssh_host` at `127.0.0.1` unless you split the panel and sshd onto different hosts. This value
+is **the panel's own probe address**, not what routers are told to dial: a loopback value falls
+through to the hostname in `TUNNELGATE_PUBLIC_URL`, so the install command carries the public name
+and routers reach the same machine the DNS record already points at. Put an address here only when
+sshd really is somewhere else, and `doctor` will show what routers will be given as
+`router ssh address` — see `docs/CONFIGURATION.md` Trap 13.
 
 ---
 
@@ -1308,7 +1311,7 @@ The values you are most likely to touch:
 | `TUNNELGATE_CSRF_COOKIE_NAME` | `tg_csrf` | Cookie carrying the same token, written by login beside the session cookie and deleted by logout. Not `HttpOnly` by design; the header and the cookie must agree, so renaming it breaks mutations for sessions that already exist |
 | `TUNNELGATE_DB_URL` | `sqlite:///./data/tunnelgate.db` | SQLAlchemy URL |
 | `TUNNELGATE_DATA_DIR` | `./data` | Parent of the sqlite file and of `authorized_keys` when those use relative defaults |
-| `TUNNELGATE_SSH_HOST` | `127.0.0.1` | Where sshd listens; changes only when sshd is not on this host |
+| `TUNNELGATE_SSH_HOST` | `127.0.0.1` | Where sshd listens, for doctor's probe; a loopback value is replaced by the public origin's hostname before it reaches a router |
 | `TUNNELGATE_SSH_PORT` | `22` | sshd port |
 | `TUNNELGATE_SSH_USER` | `tunnelgate` | The system user holding forwards |
 | `TUNNELGATE_SSH_HOST_KEY_PATH` | `/etc/ssh/ssh_host_ed25519_key.pub` | Host key pinned into each router's `known_hosts` |

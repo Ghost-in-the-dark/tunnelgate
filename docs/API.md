@@ -336,6 +336,12 @@ Headers: `X-Bootstrap-Token`. Body (`BootstrapReport`, all optional):
 
 → `200` `BootstrapExchangeOut`
 
+`ssh.host` is what the installer dials from the router, so it is **never** the panel's loopback
+probe address: a loopback `TUNNELGATE_SSH_HOST` falls through to the hostname of
+`TUNNELGATE_PUBLIC_URL` (`Settings.ssh_dial_host`). A non-loopback `ssh_host` is returned as
+configured. If neither resolves to something dialable, the loopback value comes back unchanged
+and the installer refuses on the host-key pin - see `docs/CONFIGURATION.md` Trap 13.
+
 ```json
 {
   "router_id": "9f3c...",

@@ -2024,6 +2024,34 @@ def test_a_wrong_fingerprint_is_reported_as_a_mismatch(panel, tmp_path: Path) ->
     assert "no answer at all" not in combined, combined
 
 
+@needs_sshd
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_a_loopback_host_is_reported_as_a_panel_mistake_not_a_mitm(panel, tmp_path: Path) -> None:
+    """The live failure, from the router's point of view.
+
+    The panel handed out ssh.host=127.0.0.1, so this router dialled ITS OWN dropbear and
+    compared the panel's pinned fingerprint against its own key. Every fact the installer can
+    see is the same as a real interception: the host answered, and no key matched. Only the
+    address tells them apart - 127.0.0.1 is this device - so the message has to say so, or the
+    operator spends an hour looking for an attacker who is not there.
+    """
+    bindir, _fps = _keyscan_with_two_ed25519_keys(tmp_path)
+    script = stage_installer(tmp_path, panel.url, panel.token)
+    panel.response["ssh"]["host"] = "127.0.0.1"
+    panel.response["ssh"]["host_key_fingerprint"] = "SHA256:" + "A" * 43
+
+    env = agent_env(tmp_path, PATH=f"{bindir}:{os.environ['PATH']}")
+    result = run([DASH, str(script)], env=env)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1, combined
+    assert "HOST KEY MISMATCH" in combined, combined
+    assert "is THIS ROUTER, not the panel" in combined, (
+        "a loopback address must be named as the config mistake it is; the generic MITM "
+        f"wording sends the operator hunting an attacker: {combined}"
+    )
+    assert "app.cli doctor" in combined, "the message must name the remedy on the panel"
+
+
 def test_an_unreachable_host_is_not_reported_as_a_key_mismatch(
     panel, tmp_path: Path, test_sshd: SshdFixture
 ) -> None:

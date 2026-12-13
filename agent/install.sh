@@ -2060,6 +2060,18 @@ pin_host_key() {
         # exactly the same empty answer as a MITM, and an operator sent hunting a MITM that is a
         # blocked port wastes an hour.
         if [ "$_reachable" = "1" ]; then
+            # A loopback address is worth calling out separately, because the most likely
+            # cause is not an attack and not a stale fingerprint: the panel handed out an
+            # address that only means something ON THE PANEL, so this router just dialled
+            # its own sshd and compared the panel's key against its own. That is a
+            # configuration mistake wearing the costume of a MITM alert, and an operator
+            # who does not already know the difference will chase the wrong thing for an
+            # hour. Only this device can tell the two apart, so it says so here.
+            case "$_host" in
+            127.*|::1|localhost|'[::1]')
+                err "HOST KEY MISMATCH for $_host:$_port: the host answered, but no key it offered has fingerprint $_want. $_host is THIS ROUTER, not the panel - the install command carries a loopback ssh address, so this is almost certainly a panel configuration mistake (TUNNELGATE_SSH_HOST is loopback and TUNNELGATE_PUBLIC_URL supplies no usable name) rather than an attack on you. Refusing to continue. Ask the panel operator to run 'app.cli doctor' and fix the 'router ssh address' line, then mint a fresh install command"
+                ;;
+            esac
             err "HOST KEY MISMATCH for $_host:$_port: the host answered, but no key it offered has fingerprint $_want. Refusing to continue (possible MITM, or a stale ssh host key fingerprint on the panel - re-scan it in the panel and retry)"
         fi
         err "could not fetch the host keys of $_host:$_port: ssh-keyscan got no answer at all. This is a firewall, a wrong ssh port or a DNS problem on the router, NOT a key mismatch. Fix the path to the panel's ssh port and re-run"

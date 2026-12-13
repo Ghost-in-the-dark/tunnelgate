@@ -170,6 +170,10 @@ TUNNELGATE_DB_URL=sqlite:///$DATA_DIR/tunnelgate.db
 TUNNELGATE_DATA_DIR=$DATA_DIR
 
 # --- ssh ---
+# Doctor probes this from the panel, so loopback is right here. Routers are never handed
+# it: a loopback value falls through to PUBLIC_URL's hostname, because a router dialling
+# 127.0.0.1 would reach its own dropbear and refuse the host-key pin with "HOST KEY
+# MISMATCH". Set a reachable address only when port 22 is NOT open at the public name.
 TUNNELGATE_SSH_HOST=127.0.0.1
 TUNNELGATE_SSH_PORT=$SSH_PORT
 TUNNELGATE_SSH_USER=tunnelgate

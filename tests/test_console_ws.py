@@ -539,7 +539,13 @@ def test_handler_release_on_disconnect(client, settings, fake_connection):
     # (_teardown: SESSIONS.remove -> persist -> connection.close), so waiting on the
     # registry alone would let the poll win the race and read "closed" too early. Wait
     # for both facts; the assertions then state the invariant instead of the timing.
-    deadline = time.monotonic() + 5
+    #
+    # The budget is generous on purpose. Five seconds is ample on an idle machine and was
+    # not ample in a full run: a teardown that persists a session row competes with the
+    # whole suite for sqlite and for the event loop, and a test that fails once in a few
+    # hundred runs under load teaches everyone to re-run instead of to read. The poll
+    # exits as soon as both facts hold, so the deadline costs nothing when it is not needed.
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if console_service.SESSIONS.count_for_router(item.id) == 0 and fake_connection[0].closed:
             break

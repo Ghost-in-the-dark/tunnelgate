@@ -29,6 +29,7 @@ from unittest import mock
 
 import pytest
 
+from app import cli
 from app.cli import FAIL, OK, WARN, Report, _check_listen_addresses
 from app.config import bracket_address, validate_listen_address
 from app.models import Router
@@ -166,6 +167,74 @@ def test_a_wildcard_listener_is_dialled_over_loopback(tmp_path, wildcard: str) -
 def test_a_specific_listener_is_dialled_at_its_own_address(tmp_path) -> None:
     s = make_settings(tmp_path, tunnel_bind_address="10.0.0.5")
     assert s.tunnel_dial_address == "10.0.0.5"
+
+
+# ------------------------------------------------------------- the address a router dials
+# ssh_host is what THIS host probes. The install command is dialled from a customer network,
+# where 127.0.0.1 is the router itself. Live symptom: the installer pinned the router's own
+# dropbear key and refused with "HOST KEY MISMATCH", which reads as a machine in the middle.
+def test_a_loopback_ssh_host_falls_through_to_the_public_origin(tmp_path) -> None:
+    s = make_settings(tmp_path, ssh_host="127.0.0.1", public_url="https://gate.example.com")
+    assert s.ssh_host == "127.0.0.1", "the probe address must not be rewritten"
+    assert s.ssh_dial_host == "gate.example.com"
+
+
+@pytest.mark.parametrize("loopback", ["127.0.0.1", "::1", "[::1]", "localhost", "0.0.0.0", "::"])
+def test_every_spelling_of_this_host_falls_through(tmp_path, loopback: str) -> None:
+    s = make_settings(tmp_path, ssh_host=loopback, public_url="https://gate.example.com")
+    assert s.ssh_dial_host == "gate.example.com"
+
+
+def test_an_explicit_ssh_host_is_never_overridden(tmp_path) -> None:
+    """A separate SSH front end is a legitimate shape; the public name is only a fallback."""
+    s = make_settings(tmp_path, ssh_host="10.1.1.5", public_url="https://gate.example.com")
+    assert s.ssh_dial_host == "10.1.1.5"
+
+
+def test_a_port_in_the_public_url_does_not_leak_into_the_host(tmp_path) -> None:
+    s = make_settings(tmp_path, ssh_host="[::1]", public_url="https://p.example.org:8443")
+    assert s.ssh_dial_host == "p.example.org"
+
+
+def test_without_a_public_origin_the_loopback_is_returned_unchanged(tmp_path) -> None:
+    """Nothing here can invent an address; doctor reports the gap instead."""
+    s = make_settings(tmp_path, ssh_host="127.0.0.1")
+    assert s.ssh_dial_host == "127.0.0.1"
+
+
+def test_a_loopback_public_url_is_not_a_fallback(tmp_path) -> None:
+    """A loopback public origin is the same problem wearing a different hat."""
+    s = make_settings(tmp_path, ssh_host="127.0.0.1", public_url="http://127.0.0.1:8080")
+    assert s.ssh_dial_host == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reachable", "status"),
+    [
+        # The live deployment: loopback ssh_host plus a published public origin.
+        ({"public_url": "https://gate.example.com"}, True, OK),
+        # Same, but the name does not answer from here. A panel behind NAT cannot reach its
+        # own public address, so this is a warning with the caveat, never a failure.
+        ({"public_url": "https://gate.example.com"}, False, WARN),
+        # An operator naming the address routers can reach.
+        ({"ssh_host": "10.1.1.5"}, True, OK),
+        # Neither: the install command points the router at itself.
+        ({}, True, WARN),
+    ],
+)
+def test_the_doctor_judges_the_address_a_router_will_dial(
+    tmp_path, overrides, reachable: bool, status: str
+) -> None:
+    from app.cli import _report_dial_address
+
+    report = Report()
+    with mock.patch.object(cli, "_tcp_reachable", return_value=reachable):
+        _report_dial_address(make_settings(tmp_path, **overrides), report)
+    check = next(c for c in report.checks if c.name == "router ssh address")
+    assert check.status == status, check.detail
+    if status == WARN:
+        # A warning is only useful if it names either the symptom or the uncertainty.
+        assert "HOST KEY MISMATCH" in check.fix or "hairpinning" in check.fix, check.fix
 
 
 def test_the_health_check_dials_where_the_listener_is(settings) -> None:

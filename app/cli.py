@@ -35,7 +35,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select, text
 
 from . import __version__
-from .config import Settings, get_settings
+from .config import LOOPBACK_HOSTS, Settings, get_settings
 from .db import init_db, session_scope
 
 OK = "ok"
@@ -617,6 +617,52 @@ def _report_dropin(body: str, report: Report, where: str) -> None:
         report.ok("sshd drop-in", f"{where} (GatewayPorts {mode})")
 
 
+def _report_dial_address(settings: Settings, report: Report) -> None:
+    """Judge the address a ROUTER will be told to dial, not the one doctor just reached.
+
+    On the documented install shape ssh_host is 127.0.0.1 because sshd runs next to the panel.
+    Baking that into an install command points a router at its OWN sshd: the host answers,
+    offers its own key, and the installer correctly refuses with HOST KEY MISMATCH - a security
+    alert raised by a configuration gap, which sends an operator hunting for a machine in the
+    middle. So this check exists separately from "sshd reachable", and its failure mode is a
+    warning with the remedy rather than a silent success.
+    """
+    dial = settings.ssh_dial_host
+    port = settings.ssh_port
+    # Compare against the normalised spelling: ssh_host may be written "[::1]" and the
+    # property strips the brackets, which would otherwise look like a fallback that is not one.
+    configured = str(settings.ssh_host or "").strip().strip("[]").lower()
+    if dial.lower() != configured:
+        # The fallback is only useful if the address actually answers. Probing it from here is
+        # imperfect - a panel behind NAT usually cannot reach its own public name - so a failure
+        # is a warning that says so, not a verdict.
+        if _tcp_reachable(dial, port, timeout=3.0):
+            report.ok(
+                "router ssh address",
+                f"{dial}:{port} (loopback ssh_host fell through to the public origin)",
+            )
+        else:
+            report.warn(
+                "router ssh address",
+                f"routers will dial {dial}:{port} (public origin), which did not answer here",
+                "this may be NAT hairpinning rather than a real problem - verify from outside "
+                "the network that sshd is reachable at that name, or set TUNNELGATE_SSH_HOST to "
+                "an address routers can reach. An unreachable address fails the install at the "
+                "tunnel step, not at the host-key pin",
+            )
+    elif str(dial).strip("[]").lower() in LOOPBACK_HOSTS:
+        report.warn(
+            "router ssh address",
+            f"routers are told to dial {dial}:{port}, which is loopback",
+            "set TUNNELGATE_PUBLIC_URL to the panel's public origin (it supplies this "
+            "automatically when ssh_host is loopback), or set TUNNELGATE_SSH_HOST to the "
+            "address routers can reach. Left as it is, every install command points a router "
+            "at its own sshd and fails with HOST KEY MISMATCH",
+        )
+    else:
+        report.ok("router ssh address", f"{dial}:{port}")
+
+
 def _check_ssh(settings: Settings, report: Report) -> None:
     if _tcp_reachable(settings.ssh_host, settings.ssh_port):
         report.ok("sshd reachable", f"{settings.ssh_host}:{settings.ssh_port}")
@@ -626,6 +672,8 @@ def _check_ssh(settings: Settings, report: Report) -> None:
             f"cannot connect to {settings.ssh_host}:{settings.ssh_port}",
             "the router tunnels connect to this host; without sshd nothing can be installed",
         )
+
+    _report_dial_address(settings, report)
 
     dropin = Path("/etc/ssh/sshd_config.d/tunnelgate.conf")
     if _exists(dropin):

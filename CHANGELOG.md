@@ -8,6 +8,83 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.3.2] - 2026-12-13
+
+A patch release for the two things that make a router's own web interface unusable through the
+panel, plus the console that never opened. All three were found by driving the real stack against
+a real OpenWrt device (OpenWrt 25.x, dropbear), and none of them could be
+seen by reading the code: each one degrades into a page that renders *almost* correctly, which is
+why they survived 1.3.0 and 1.3.1.
+
+### Fixed
+
+- **The router console never authenticated.** The `authorized_keys` line the heartbeat installs for
+  the panel's console key carried `from="127.0.0.1"`. That is valid OpenSSH; dropbear does not
+  implement the option at all, and it answers an option it does not know by **discarding the whole
+  line** (`Bad public key options`), not just the option. The router therefore rejected the panel's
+  key while the panel had already recorded it as installed, so the Console button failed with
+  `console_auth_failed` and nothing on either side said why. Measured on the device: the same line
+  with `from=` fails public-key auth, the same line without it opens a shell. Nothing is lost by
+  dropping it - the panel dials the router's console listener on the router's own loopback, so the
+  peer address is already `127.0.0.1` and cannot be spoofed from off the device. Same failure
+  class as the `permitopen="none"` option fixed in 1.3.1: an option the target does not parse
+  silences the key rather than narrowing it.
+- **LuCI answered 403 to a browser that had just signed in.** The generated router location sent
+  `proxy_set_header Cookie "";`, deleting every cookie on the way to the device. LuCI identifies a
+  signed-in session by `sysauth_http` (plain HTTP) or `sysauth_https` (TLS), so the operator got
+  the login form back on every page. The header is now rebuilt from those three names only: the
+  panel's session cookie is withheld by **omission**, not by erasure. Both drivers had the bug -
+  the Caddy route now sets the same narrowed value through Caddy's own placeholder syntax
+  (`{http.request.cookie.*}`, confirmed against the upstream replacer source).
+- **LuCI kept its URL builder at the gateway root.** The path-prefix rewriting matched only the
+  JSON spelling without a space (`"scriptname":"\/...`), while the device measured here emits
+  `"scriptname": "\/cgi-bin\/luci"` **with** one. Nothing was rewritten, `luci.js` kept calling
+  `/cgi-bin/luci/admin/ubus` and `/ubus/` at the gateway root, and every page rendered its shell
+  and menu but no view - "No related RPC reply" in the browser and `405` rows in the access log.
+  Both spellings are emitted now; a second space cannot occur because LuCI builds that JSON with a
+  fixed separator.
+- **A router's Status page had an empty body.** LuCI builds one path twice: `luci.js` derives URLs
+  from `L.env.resource` (where the prefix is correct and must stay), but the status views list
+  their include files **from disk** with `fs.list('/www' + L.resource('view/status/include'))`.
+  With the prefix that becomes `/www/<slug>/luci-static/resources/view/status/include`, which does
+  not exist on the router; rpcd answers `NotFoundError`, no include is rendered, and the page stays
+  blank while the shell, the menu and every asset load correctly. Stripping the prefix from
+  `L.resource` would fix the include list and break all 15 icons, so the generated location
+  splices a small script in at `</head>` that rewrites exactly `/www<prefix>/` to `/www/` inside
+  `XMLHttpRequest` bodies - `sub_filter` only sees responses, and this is a request. Measured
+  result: 19.5 kB of Status page with hostname, model, firmware and 15 icons, while
+  `/admin/system/system` (42 kB), `/admin/network/network` (31 kB) and
+  `/admin/status/routes` (7 kB) stay byte-identical, because they never call `fs.list` on a
+  resource path.
+- **A router's LuCI pages carried the panel's Content-Security-Policy.** Declaring any
+  `add_header` inside a `location` discards every one the enclosing `server` block declared, so a
+  generated router location inherited nothing - except that the panel's CSP was the one thing it
+  did inherit when it declared nothing at all. LuCI needs both `'unsafe-inline'` (two inline
+  `<script>` blocks in the page it serves) and `'unsafe-eval'` (`luci.js` builds every class with
+  `eval`), and it silently stayed on "Loading view…" without them. Router locations now declare
+  their own header set, with a CSP written for LuCI.
+- **`agent/install.sh` and the heartbeat library had drifted apart.** The installer embeds a
+  verbatim copy of `agent/lib/heartbeat.sh`, and the console-key fix landed in one and not the
+  other. A guard test now compares the two bodies.
+
+### Changed
+
+- **`app/security.py::console_authorized_key_line` no longer takes an address.** The
+  `from_address` parameter was dead - no caller passed it - and its default was the very option
+  that broke the console. The docstring now records dropbear's actual recognised option set and
+  what it does with everything else.
+- **Documentation corrected where it still promised a `from=` restriction:** `docs/INSTALL_ROUTER.md`
+  described the console key as pinned to the panel's address and repeated the claim in the
+  non-root account section, and `agent/README.md` said so too. `docs/ARCHITECTURE.md` now explains
+  both halves of the prefix problem, including why removing it wholesale is not an option.
+
+**Upgrade note:** no schema change, no configuration change - `init-db` has nothing to create and
+there is no `ALTER TABLE` to run. Existing routers pick the console fix up through the heartbeat
+(which rewrites the key line on the next rotation) and the LuCI fixes through `render-proxy`, so
+after upgrading run `tunnelgate render-proxy` (or let the panel do it on the next change) and
+reload nginx. A router whose console key was installed by 1.3.1 keeps the unusable line until its
+key is rotated: open the router, press **Rotate key**, and the console key follows.
+
 ## [1.3.1] - 2026-12-11
 
 A patch release that answers the one deployment question 1.3.0 could not, and takes the

@@ -456,14 +456,20 @@ def render_nginx(routes: list[RouteSpec], settings) -> str:
                 "        proxy_set_header X-Forwarded-Port  $server_port;",
                 "        proxy_set_header X-Tg-Router       $tg_router;",
                 "",
-                "        # No browser cookie reaches the router's LuCI. If",
+                "        # Rewrite Cookie down to LuCI's OWN session and nothing else. If",
                 "        # TUNNELGATE_COOKIE_DOMAIN is set the browser also sends tg_session here,",
-                "        # and without this line the router (and anyone reading its logs) would",
-                "        # receive a live panel session - full panel access, not just this device.",
-                "        # The browser's own tg_luci must not be forwarded either: the gate already",
-                "        # accepted it (through the dedicated header in the auth snippet) and LuCI",
-                "        # has no use for it. An empty value deletes the header.",
-                '        proxy_set_header Cookie "";',
+                "        # so forwarding $http_cookie would hand the router (and anyone reading",
+                "        # its logs) a live panel session - full panel access, not just this",
+                "        # device. The browser's own tg_luci must not be forwarded either: the",
+                "        # gate already accepted it through the dedicated header above.",
+                "        #",
+                "        # Deleting the header outright is what this line used to do, and it is",
+                "        # wrong: LuCI identifies a signed-in session by sysauth_http (plain",
+                "        # HTTP) or sysauth_https (TLS), so a browser that had just logged in",
+                '        # got 403 on every page and the UI sat on "Loading view..." forever.',
+                "        # A cookie the browser did not send expands to an empty value, which",
+                "        # LuCI reads as no session - exactly the old behaviour for strangers.",
+                '        proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";',
                 "",
                 "        # LuCI uses websockets for ubus notifications; the tunnel is plain HTTP.",
                 "        proxy_set_header Upgrade    $http_upgrade;",
@@ -477,9 +483,11 @@ def render_nginx(routes: list[RouteSpec], settings) -> str:
                 "        proxy_request_buffering off;",
                 "    }",
                 "",
-                '    add_header Strict-Transport-Security "max-age=31536000" always;',
-                '    add_header X-Content-Type-Options "nosniff" always;',
-                '    add_header X-Robots-Tag "noindex, nofollow" always;',
+                # The vhost terminates TLS and holds nothing but this one router, so the
+                # headers belong at server level: the location above declares none and
+                # inherits these. LuCI needs the relaxed CSP (see LUCI_CSP) - the panel
+                # policy would leave its page on "Loading view..." forever.
+                *_luci_response_headers("    "),
                 "}",
                 "",
             ]
@@ -488,6 +496,81 @@ def render_nginx(routes: list[RouteSpec], settings) -> str:
 
 
 # ------------------------------------------------------------------ path mode building blocks
+# LuCI is a JavaScript application from a different era: its pages carry two inline
+# <script> blocks and luci.js compiles every class file with eval(). A policy that only
+# allows 'self' therefore produces the one failure this policy is easiest to misread: the
+# page arrives, every asset returns 200, and #view sits on "Loading view..." forever
+# because the browser refused to run the code that would have filled it in.
+#
+# These two header sets exist because of nginx's inheritance rule: a location that declares
+# ANY add_header throws away every one the enclosing server block declared. The generated
+# router locations must therefore restate the security headers instead of inheriting them,
+# and they deliberately restate a LOOSER CSP than the panel's - the panel and LuCI are not
+# the same application and cannot share one policy.
+LUCI_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' ws: wss:; "
+    "frame-ancestors 'self'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+# The only browser cookies a router's LuCI may see: its own session, in the two spellings
+# LuCI uses for a plain-HTTP and a TLS origin. Everything else - the panel session above
+# all - stays here.
+LUCI_COOKIE_HEADER = (
+    "sysauth=$cookie_sysauth; "
+    "sysauth_http=$cookie_sysauth_http; "
+    "sysauth_https=$cookie_sysauth_https"
+)
+
+
+def _caddy_luci_cookie_header() -> str:
+    """The same narrowing as LUCI_COOKIE_HEADER, in Caddy's placeholder syntax.
+
+    Caddy cannot express nginx's "$cookie_name" shorthand; the documented equivalent is
+    {http.request.cookie.<name>} (CookieReplPrefix in caddyserver/caddy's replacer), which
+    expands to the empty string when the browser did not send that cookie. Setting the header
+    explicitly therefore strips everything else - tg_session above all - while letting LuCI
+    keep the one identifier it needs.
+    """
+    return (
+        "sysauth={http.request.cookie.sysauth}; "
+        "sysauth_http={http.request.cookie.sysauth_http}; "
+        "sysauth_https={http.request.cookie.sysauth_https}"
+    )
+
+
+def _luci_response_headers(indent: str) -> list[str]:
+    """The headers a generated router location must declare for itself.
+
+    Declaring ANY `add_header` inside a location discards every one the enclosing server
+    block declared, so a generated router location inherits nothing and has to restate what
+    it wants. That is also the only place the CSP can differ from the panel's.
+
+    HSTS is emitted unconditionally: it is ignored by browsers on a plain-HTTP response, so
+    it costs nothing on the plain-HTTP layouts, and in the merged layout the enclosing
+    server block may well be TLS - where dropping it would be a real regression.
+    """
+    out = [indent + 'add_header Strict-Transport-Security "max-age=31536000" always;']
+    out.extend(
+        [
+            indent + 'add_header X-Content-Type-Options "nosniff" always;',
+            # SAMEORIGIN, not DENY: the tenant is a router's own UI, and refusing
+            # third-party framing is what this buys without breaking LuCI's own dialogs.
+            indent + 'add_header X-Frame-Options "SAMEORIGIN" always;',
+            indent + 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;',
+            indent + 'add_header X-Robots-Tag "noindex, nofollow" always;',
+            indent + 'add_header Content-Security-Policy "' + LUCI_CSP + '" always;',
+        ]
+    )
+    return out
+
+
 def _luci_env_rules(prefix: str, indent: str = "        ") -> list[str]:
     """sub_filter rules that move the LuCI url builder under the path prefix.
 
@@ -511,11 +594,73 @@ def _luci_env_rules(prefix: str, indent: str = "        ") -> list[str]:
     name = prefix.strip(chr(47))
     escaped = chr(92) * 2 + chr(47)
     dq = chr(34)
+    # JSON allows whitespace around the colon and LuCI does not always omit it: the page
+    # this was measured against emits '"scriptname": "\\/cgi-bin\\/luci"' WITH a space,
+    # so a rule that only matches '"scriptname":"' rewrites nothing and LuCI keeps calling
+    # /cgi-bin/luci/admin/ubus and /ubus/ at the gateway root - 405s in the access log and a
+    # page that renders but never loads a view. Both spellings are therefore emitted; a
+    # second space cannot occur because LuCI builds this JSON with a fixed separator.
     out = []
     for key in ("scriptname", "resource", "media", "ubuspath"):
-        head = f"{dq}{key}{dq}:{dq}{escaped}"
-        out.append(f"{indent}sub_filter '{head}' '{head}{name}{escaped}';")
+        for sep in (":", ": "):
+            head = f"{dq}{key}{dq}{sep}{dq}{escaped}"
+            out.append(f"{indent}sub_filter '{head}' '{head}{name}{escaped}';")
     return out
+
+
+def _luci_fs_shim_rules(prefix: str, indent: str = "        ") -> list[str]:
+    """A sub_filter rule that lets LuCI find its own include files behind the prefix.
+
+    The URL half of the prefix is correct and stays: luci.js must request
+    /<slug>/luci-static/... and /<slug>/ubus/ so the browser comes back through the panel.
+
+    The FILESYSTEM half is a different matter. LuCI's status views build their include list
+    from the path on disk:
+
+        fs.list('/www' + L.resource('view/status/include'))
+
+    and L.resource() now returns '/<slug>/luci-static/resources', so the concatenation becomes
+    '/www/<slug>/luci-static/resources/view/status/include'. No such directory exists on the
+    router, rpcd answers NotFoundError, the view renders nothing and the Status page stays
+    empty even though the shell and menu arrived. Measured on OpenWrt 25.12.5 (r33051) against
+    router netisNx31: /admin/status/overview rendered 0 bytes with the prefix in the fs path
+    and 19.5 KB - hostname, model, firmware, 15 icons - once it was stripped, while
+    /admin/system/system, /admin/network/network and /admin/status/routes were byte-identical
+    either way.
+
+    The rewrite therefore has to happen in the JSON-RPC REQUEST body, which sub_filter cannot
+    touch: it only sees responses. Hence this small script, injected into the page, that
+    patches XMLHttpRequest.send for exactly the '/www<prefix>/' spelling. It is emitted as an
+    add-on to </head> so it runs before luci.js issues anything, and it leaves every other
+    string alone - including the icon urls, which must keep the prefix.
+
+    Only the fs prefix is affected: nothing else in LuCI's request bodies contains '/www'.
+    """
+    dq = chr(34)
+    slash = chr(47)
+    name = prefix.strip(slash)
+    bad = "/www/" + name + "/"
+    good = "/www/"
+    script = (
+        "<script>!function(){var B="
+        + dq
+        + bad
+        + dq
+        + ",G="
+        + dq
+        + good
+        + dq
+        + ",o=XMLHttpRequest.prototype.open,s=XMLHttpRequest.prototype.send;"
+        + "XMLHttpRequest.prototype.open=function(m,u){this.__tg=String(u);"
+        + "return o.apply(this,arguments)};"
+        + "XMLHttpRequest.prototype.send=function(b){try{if(typeof b=="
+        + dq
+        + "string"
+        + dq
+        + "&&b.indexOf(B)>-1)b=b.split(B).join(G)}catch(e){}"
+        + "return s.call(this,b)}}();</script>"
+    )
+    return [indent + "sub_filter '</head>' '" + script + "</head>';"]
 
 
 def _path_auth_locations(settings, indent: str) -> list[str]:
@@ -601,7 +746,10 @@ def _path_auth_locations(settings, indent: str) -> list[str]:
 
 
 def _path_router_locations(
-    routes: list[RouteSpec], settings, indent: str, upgrade_var: str
+    routes: list[RouteSpec],
+    settings,
+    indent: str,
+    upgrade_var: str,
 ) -> list[str]:
     """One group of locations per router: the launch hand-off, the prefixed proxy, the 308.
 
@@ -681,10 +829,16 @@ def _path_router_locations(
                 inner + "# The prefix LuCI is served under, for backends that honour it.",
                 inner + '    proxy_set_header X-Forwarded-Prefix "' + prefix + '";',
                 "",
-                inner + "# No browser cookie reaches the router LuCI. The gate has already",
-                inner + "# accepted tg_luci through the dedicated header above, and the panel",
-                inner + "# session must never be visible to a device. Empty value = drop it.",
-                inner + '    proxy_set_header Cookie "";',
+                inner + "# Rewrite Cookie down to LuCI's OWN session and nothing else. The",
+                inner + "# gate has already accepted tg_luci through the dedicated header",
+                inner + "# above, and the panel session must never be visible to a device -",
+                inner + "# so $http_cookie cannot be forwarded. But LuCI needs ITS cookies:",
+                inner + "# sysauth_http (plain HTTP) or sysauth_https (TLS) is how it knows",
+                inner + "# the operator signed in, and deleting the whole header (what this",
+                inner + "# line used to do) answered 403 to a freshly logged-in browser and",
+                inner + '# left the page on "Loading view..." forever. A cookie the',
+                inner + "# browser did not send expands to an empty value = no session.",
+                inner + '    proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";',
                 "",
                 inner + "proxy_set_header Upgrade    $http_upgrade;",
                 inner + "proxy_set_header Connection " + upgrade_var + ";",
@@ -697,6 +851,10 @@ def _path_router_locations(
                 inner + "sub_filter 'href=\"/' 'href=\"" + prefix + "/';",
                 inner + "sub_filter 'src=\"/'  'src=\"" + prefix + "/';",
                 inner + "sub_filter 'action=\"/' 'action=\"" + prefix + "/';",
+                # LuCI builds its status include list from a path on DISK
+                # ('/www' + L.resource(...)), so the prefix that has to stay on every
+                # URL must NOT be on that one filesystem string. See _luci_fs_shim_rules.
+                *_luci_fs_shim_rules(prefix, inner),
                 "",
                 inner + "# LuCI redirects with a root-absolute Location. Put the prefix back.",
                 inner + "# proxy_redirect only rewrites URLs it recognises as the upstream, so",
@@ -713,6 +871,16 @@ def _path_router_locations(
                 inner + "proxy_buffering         off;",
                 inner + "proxy_request_buffering off;",
                 *_luci_env_rules(prefix, inner),
+                "",
+                # Declaring any add_header here discards every one the enclosing server
+                # block declared, so this location restates what it wants rather than
+                # inheriting. In the merged layout the enclosing block is the PANEL
+                # vhost, whose CSP allows only script-src 'self' - inherited unchanged,
+                # that policy silently breaks LuCI (its two inline scripts and the
+                # eval() in luci.js are both refused) and the router page never leaves
+                # "Loading view...". These are the same headers with a policy written
+                # for the application actually being served.
+                *_luci_response_headers(inner),
                 indent + "}",
                 "",
             ]
@@ -1086,13 +1254,16 @@ def render_caddy_route(spec: RouteSpec, settings) -> dict[str, Any]:
                                             "X-Forwarded-Host": ["{http.request.host}"],
                                             "X-Forwarded-Proto": ["{http.request.scheme}"],
                                             "X-Tg-Router": [spec.router_id],
+                                            # LuCI's OWN session cookie, and nothing else. A
+                                            # blanket delete of Cookie is what made every LuCI
+                                            # page load as an anonymous visitor however recently
+                                            # the operator had signed in: the router sets
+                                            # sysauth_http (or sysauth_https on TLS) and then
+                                            # needs to send it back. The panel's tg_session is
+                                            # still withheld - that is the cookie worth stealing
+                                            # when TUNNELGATE_COOKIE_DOMAIN is set.
+                                            "Cookie": [_caddy_luci_cookie_header()],
                                         },
-                                        # The panel's session cookie must never reach a router:
-                                        # with TUNNELGATE_COOKIE_DOMAIN set the browser sends
-                                        # tg_session to <slug>.<suffix> as well, and a router
-                                        # that keeps it holds a live panel session. Delete it on
-                                        # the way through.
-                                        "delete": ["Cookie"],
                                     }
                                 },
                             },

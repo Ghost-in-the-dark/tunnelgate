@@ -1080,9 +1080,12 @@ def test_heartbeat_installs_the_console_key(installed) -> None:
 
     text = keys.read_text()
     assert "tunnelgate-console" in text
-    assert 'from="127.0.0.1"' in text
     assert "no-port-forwarding" in text
     assert "no-pty" not in text, "the console key must allow an interactive pty"
+    # dropbear has no from= option and discards a whole line that carries one, which is a
+    # console that never opens. The panel still SENDS console.allowed_from; the agent must
+    # not write it into the line. See agent/lib/heartbeat.sh for the measurement.
+    assert 'from="' not in text, "dropbear has no from= option and rejects the whole line"
     assert "operator@laptop" in text, "a foreign key must never be dropped"
     assert uci_options(tmp / "etc/config/tunnelgate")["console_serial"] == "7"
 

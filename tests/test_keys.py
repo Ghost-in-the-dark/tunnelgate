@@ -406,6 +406,35 @@ def test_issue_console_key_seals_the_private_half(db, settings):
     assert item.console_port is not None
 
 
+def test_the_console_key_line_carries_no_option_dropbear_cannot_parse():
+    """The line installed on the router is read by dropbear, not by sshd.
+
+    dropbear's authorized_keys parser handles a closed set of options - no-pty, restrict,
+    command=, permitopen, permitlisten, environment=, no-port-forwarding,
+    no-agent-forwarding, no-X11-forwarding - and it responds to anything else by THROWING
+    THE WHOLE LINE AWAY with "Bad public key options". The console then never opens, and
+    nothing in the panel can tell, because the panel has already recorded the key as
+    installed.
+
+    from= is the one that bit: it is valid OpenSSH and it is not implemented by dropbear, so
+    a line carrying it authenticates nobody. Measured on dropbear v2025.89 (OpenWrt 25.x).
+    """
+    from app.security import console_authorized_key_line
+
+    line = console_authorized_key_line(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIConsolePanelKey tunnelgate"
+    )
+    assert 'from="' not in line, "dropbear does not implement from= and drops the whole line"
+    for allowed in ("no-port-forwarding", "no-agent-forwarding", "no-X11-forwarding"):
+        assert allowed in line
+    # The pty must stay allowed, and no OpenSSH-only option may creep in.
+    assert "no-pty" not in line, "an interactive shell is the whole point of this key"
+    assert "restrict" not in line
+    assert "no-user-rc" not in line
+    assert "permitopen" not in line
+    assert line.endswith(" tunnelgate-console")
+
+
 def test_issue_console_key_allocates_a_port_once(db, settings):
     item = _router(db, settings)
     keys_service.issue_console_key(db, item)

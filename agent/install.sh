@@ -1363,8 +1363,9 @@ if [ -z "$public_key" ]; then
 fi
 console_user=$(json_get console.user "$RESPONSE")
 [ -n "$console_user" ] || console_user=root
-allowed_from=$(json_get console.allowed_from "$RESPONSE")
-[ -n "$allowed_from" ] || allowed_from=127.0.0.1
+# console.allowed_from is still sent by the panel, and is deliberately not read: dropbear
+# cannot express it (see the from= note on the line below), so honouring it is impossible and
+# silently pretending otherwise is worse than saying so here.
 # The panel always sends /etc/dropbear/authorized_keys, which dropbear only reads for root. A
 # NON-root console account needs its own ~/.ssh/authorized_keys, so that file wins over the one
 # in the response whenever UCI names a non-root user: the installer decided this at install time
@@ -1384,8 +1385,22 @@ fi
 [ -n "$key_type" ] || key_type=ssh-ed25519
 
 # The pty restriction is intentionally absent: an interactive shell is the whole point of
-# this key. Port/agent/X11 forwarding stay denied; from= pins the panel's source address.
-line="from=\"$allowed_from\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding $key_type $key_body $CONSOLE_MARK"
+# this key. Port/agent/X11 forwarding stay denied.
+#
+# There is deliberately NO from="..." here, even though the panel sends an allowed_from value
+# and older releases wrote it. dropbear does not implement the from= authorized_keys option at
+# all (its svr-authpubkeyoptions.c handles no-pty, restrict, command=, permitopen, permitlisten,
+# environment=, no-port-forwarding, no-agent-forwarding and no-X11-forwarding - nothing else),
+# and an unknown option makes it DISCARD THE WHOLE LINE with "Bad public key options". The
+# router then rejects the panel's console key, and because the panel has already recorded the
+# key as installed the operator sees a console that never opens. Measured on dropbear v2025.89
+# (OpenWrt 25.x): the same line with from= fails paramiko auth, the same line without it opens
+# a shell.
+#
+# Dropping it costs nothing in defence: the panel dials the router's console listener on the
+# router's own loopback (the SSH reverse forward terminates there), so the peer address is
+# already 127.0.0.1 and cannot be spoofed from off the device.
+line="no-port-forwarding,no-agent-forwarding,no-X11-forwarding $key_type $key_body $CONSOLE_MARK"
 
 mkdir -p "$(dirname "$reg_keys_path")" 2>/dev/null
 touch "$reg_keys_path" 2>/dev/null

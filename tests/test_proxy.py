@@ -29,6 +29,7 @@ from app.services import proxy as proxy_module
 from app.services.launch import cookie_header_name, launch_url
 from app.services.proxy import (
     CADDY_ROUTE_PREFIX,
+    LUCI_COOKIE_HEADER,
     ProxyError,
     ProxyManager,
     RouteSpec,
@@ -158,7 +159,12 @@ def test_render_nginx_strips_the_panel_cookie_before_the_router(db, settings, ed
     would otherwise hold a live panel session for the operator who opened it.
     """
     block = _block(render_nginx(load_routes(db), settings), "edge-one.panel.test")
-    assert 'proxy_set_header Cookie "";' in block
+    # Not a blanket "Cookie \"\"": LuCI needs its OWN session cookie, and a blank header was
+    # what made every LuCI page load as an anonymous visitor however recently the operator had
+    # signed in. Only the panel's session names are withheld - see LUCI_COOKIE_HEADER.
+    assert 'proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";' in block
+    assert settings.cookie_name not in block.split("proxy_set_header Cookie")[1].split(";")[0]
+    assert 'proxy_set_header Cookie "";' not in block
 
 
 def test_render_caddy_route_deletes_the_cookie_before_the_router(db, settings, edge):
@@ -171,7 +177,14 @@ def test_render_caddy_route_deletes_the_cookie_before_the_router(db, settings, e
     auth_headers = auth["headers"]["request"]
     router_headers = upstream["headers"]["request"]
     assert "delete" not in auth_headers
-    assert router_headers["delete"] == ["Cookie"]
+    # Not a blanket delete: LuCI needs its own session cookie back or every page loads as an
+    # anonymous visitor however recently the operator signed in. The panel's session name is
+    # simply not in the header, so it is still withheld.
+    assert "delete" not in router_headers
+    forwarded = "; ".join(router_headers["set"]["Cookie"])
+    assert "http.request.cookie.sysauth_http" in forwarded
+    assert "http.request.cookie.sysauth_https" in forwarded
+    assert "tg_session" not in forwarded
 
 
 def test_render_nginx_serves_the_launch_handoff_outside_the_gate(db, settings, edge):
@@ -904,6 +917,57 @@ def test_render_nginx_path_rewrites_luci_own_url_builder(db, settings, edge):
     # config nginx reads and the page LuCI serves agree on what to search for.
     assert chr(92) * 2 + "/" + prefix in block
 
+    # LuCI separates the JSON key from its value with ": " - WITH a space. A rule that only
+    # matches the no-space form silently rewrites nothing, which is exactly the state that
+    # left every LuCI page rendering but never loading a view (luci.js kept calling
+    # /cgi-bin/luci/admin/ubus and /ubus/ at the gateway root, answering 405). Measured on
+    # OpenWrt 25.12.5. Both spellings are emitted, so pin both.
+    for key in ("scriptname", "resource", "media", "ubuspath"):
+        spaced = "sub_filter '" + dq + key + dq + ": " + dq + esc + "'"
+        assert spaced in block, f"missing the spaced rule for {key}, the spelling LuCI emits"
+        assert ": " + dq + esc + prefix + esc in block
+
+
+def test_render_nginx_path_lets_luci_find_its_include_files(db, settings, edge):
+    """LuCI looks its status includes up on DISK, where the prefix does not exist.
+
+    The URL half of the move is right and must stay: luci.js has to request
+    /<slug>/luci-static/... and /<slug>/ubus/ to come back through the panel. But the
+    filesystem half is not a URL. view/status/index.js builds its include list with
+
+        fs.list('/www' + L.resource('view/status/include'))
+
+    so once L.resource() carries the prefix the concatenation becomes
+    '/www/<slug>/luci-static/resources/view/status/include', which does not exist on the
+    router; rpcd answers NotFoundError, no include is required, and the Status page body
+    stays empty while the shell, the menu and every asset load fine. Measured on OpenWrt
+    25.12.5 (r33051) against router netisNx31: /admin/status/overview rendered 0 bytes
+    prefixed and 19.5 KB - hostname, model, firmware, 15 icons - once the fs path was
+    stripped, while /admin/system/system, /admin/network/network and /admin/status/routes
+    were byte-identical either way.
+
+    sub_filter only sees responses, so the rewrite cannot happen there: the injected script
+    patches XMLHttpRequest.send for exactly the '/www<prefix>/' spelling and leaves every
+    other string - the icon urls above all - alone.
+    """
+    _path_settings(settings)
+    block = render_nginx(load_routes(db), settings)
+    prefix = "edge-one"
+    dq = chr(34)
+
+    assert "sub_filter '</head>'" in block
+    offending = (
+        "sub_filter '</head>' '<script>!function(){var B=" + dq + "/www/" + prefix + "/" + dq
+    )
+    assert offending in block, "the shim must target exactly the prefixed filesystem path"
+    assert "XMLHttpRequest.prototype.send" in block
+    # The rewrite is a replacement, not a deletion: the bare '/www/' must be what it becomes,
+    # otherwise the include list resolves somewhere else entirely.
+    assert "G=" + dq + "/www/" + dq in block
+    # The script has to run before luci.js issues any request, so it is spliced in at the end
+    # of head - and the closing tag is put back, or the rest of the document is swallowed.
+    assert "</head>'" in block, "the injected script must re-emit the head close"
+
 
 def test_render_nginx_path_scopes_the_router_cookie_to_the_prefix(db, settings, edge):
     """Every router shares the host, so an unscoped cookie would reach its neighbours."""
@@ -991,7 +1055,8 @@ def test_merged_layout_keeps_the_router_cookie_scoping(db, settings, edge):
     _merged_path_settings(settings)
     block = render_nginx(load_routes(db), settings)
     assert "proxy_cookie_path / /edge-one/;" in block
-    assert 'proxy_set_header Cookie "";' in block
+    assert 'proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";' in block
+    assert 'proxy_set_header Cookie "";' not in block
 
 
 def test_merged_layout_renders_an_empty_file_without_routes(db, settings):
@@ -1031,8 +1096,10 @@ def test_render_nginx_path_forwards_exactly_one_cookie_to_the_gate(db, settings,
     header = cookie_header_name(settings.router_cookie_name)
     block = render_nginx(load_routes(db), settings)
     assert f"proxy_set_header {header} $cookie_{settings.router_cookie_name};" in block
-    # The router upstream must never see a browser cookie: the gate already authorised it.
-    assert 'proxy_set_header Cookie "";' in block
+    # The router upstream sees ONLY LuCI's own session cookie names. The gate already
+    # authorised the operator, and the panel's session must never be handed to a router.
+    assert 'proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";' in block
+    assert 'proxy_set_header Cookie "";' not in block
 
 
 def test_render_nginx_path_renders_an_empty_file_without_routes(db, settings):

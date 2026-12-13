@@ -221,11 +221,17 @@ Timeline after the first heartbeat:
 
 The line written is restricted:
 
-    from="127.0.0.1",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... tunnelgate-console
+    no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... tunnelgate-console
 
-`no-pty` is deliberately **absent**: an interactive shell is the point of a console. The
-`from=` restriction means only the panel's own reverse forward can use that key - not the
-LAN, not the WAN.
+`no-pty` is deliberately **absent**: an interactive shell is the point of a console.
+
+There is **no `from=`** on that line, and it is not an oversight. dropbear does not implement
+the option at all, and an option it does not understand makes it discard the *entire* line
+("Bad public key options") - so a line carrying `from="127.0.0.1"` authenticates nobody and the
+console silently never opens. Measured on dropbear v2025.89 (OpenWrt 25.x): the same line with
+`from=` fails public-key auth, the same line without it opens a shell. An earlier release wrote
+it and that was the bug. Nothing is lost: the panel dials the router's console listener on the
+router's own loopback, so the peer address is already 127.0.0.1.
 
 Requirements on the router: **dropbear must be running** (the installer enables and starts
 `/etc/init.d/dropbear` when the panel says the console is enabled). The console user defaults
@@ -238,8 +244,8 @@ is what dropbear will be asked for:
 
 * **The account exists or was created.** The key is written to *that account's* key file -
   `$HOME/.ssh/authorized_keys`, mode 0600 in a 0700 directory - not to root's. Dropbear reads a
-  user's own file only for that user; a `from=` line in `/etc/dropbear/authorized_keys` does
-  not authenticate a non-root login. The account is given a shell and no password, and it keeps
+  user's own file only for that user; a line in `/etc/dropbear/authorized_keys` does not
+  authenticate a non-root login. The account is given a shell and no password, and it keeps
   its home directory precisely so the key has somewhere to live.
 * **The account cannot be created** (`adduser` missing, read-only rootfs, full flash). The
   installer does **not** leave the panel asking for a user that does not exist: it logs a

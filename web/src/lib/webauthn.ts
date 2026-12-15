@@ -241,6 +241,15 @@ export async function createPasskey(
     if (err instanceof Error && err.name === 'NotAllowedError') {
       throw new Error('Passkey creation was cancelled or timed out.')
     }
+    if (err instanceof Error && err.name === 'InvalidStateError') {
+      throw new Error('This device already holds a passkey for this account.')
+    }
+    if (err instanceof Error && err.name === 'NotSupportedError') {
+      throw new Error('This browser or device does not support the requested passkey settings.')
+    }
+    if (err instanceof Error && err.name === 'SecurityError') {
+      throw new Error('Passkeys are only allowed on the panel\'s own HTTPS address.')
+    }
     throw err instanceof Error ? err : new Error('Passkey creation failed.')
   }
   if (!credential) throw new Error('Passkey creation returned no credential.')

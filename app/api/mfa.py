@@ -629,9 +629,8 @@ async def passkey_register_options(
     _require_password(payload, user)
     rp_id, _origin = _rp(settings)
     challenge = new_token(32)
-    existing = mfa_service.user_passkeys(db, user.id)
     options = mfa_service.registration_options(
-        user=user, rp_id=rp_id, existing=existing, challenge=base64url_to_bytes(challenge)
+        user=user, rp_id=rp_id, challenge=base64url_to_bytes(challenge)
     )
     token, _row = mfa_service.create_challenge(
         db,

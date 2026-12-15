@@ -7,6 +7,8 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+from app import __version__
+from app.api.meta import HEALTH_VERSION_HEADER
 from app.main import create_app
 
 
@@ -16,8 +18,20 @@ def test_health_needs_no_auth_and_reports_a_version(client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["status"] == "ok"
-    assert body["version"]
     assert body["time"].endswith("Z")
+    # WP-6: the version is a response header, not part of the unauthenticated body.
+    assert set(body) == {"status", "time"}
+    assert "version" not in body
+    assert r.headers[HEALTH_VERSION_HEADER.lower()] == __version__
+    assert HEALTH_VERSION_HEADER == "X-TunnelGate-Version"
+
+
+def test_health_head_reports_the_same_version_header(client):
+    """`curl -sI` sends HEAD; a GET-only route would answer 405 before this handler existed."""
+    r = client.head("/api/v1/health")
+    assert r.status_code == 200
+    assert r.headers[HEALTH_VERSION_HEADER.lower()] == __version__
+    assert r.content == b""
 
 
 def test_config_requires_a_session(client):

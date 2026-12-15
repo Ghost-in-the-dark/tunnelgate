@@ -205,6 +205,15 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str | None = None
     cors_origins: list[str] = Field(default_factory=list)
+    # Whether the panel's agent-endpoint "Test" button may probe a private/LAN destination.
+    #
+    # The probe (app/services/agent_endpoint.py::probe) is an admin-only outbound GET to an
+    # address the operator types. Without a guard that is an SSRF pivot from the panel onto its
+    # own loopback services, the LAN, or a cloud metadata endpoint (169.254.169.254); every
+    # resolved address must therefore be globally routable, and redirects stay disabled. A panel
+    # that itself lives on a private network (a LAN-only install, a lab) needs this flag true or
+    # its own endpoint cannot be tested - so it is an explicit operator opt-in, not a default.
+    agent_probe_allow_private: bool = False
 
     # ------------------------------------------------------------------ ssh
     ssh_host: str = "127.0.0.1"

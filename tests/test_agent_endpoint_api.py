@@ -386,3 +386,109 @@ def test_the_test_route_forces_verification_on_for_http(admin_client, monkeypatc
     )
     assert r.status_code == 200, r.text
     assert seen["verify_tls"] is True
+
+
+# ------------------------------------------------------------------ SSRF guard on the probe
+def test_the_probe_refuses_a_loopback_destination_before_httpx(monkeypatch) -> None:
+    """The test button must not become a pivot onto the panel's own loopback services."""
+    calls: list[str] = []
+
+    def fake_get(*a, **k):
+        calls.append(a[0])
+        raise AssertionError("httpx must not be reached for a refused destination")
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    result = agent_endpoint.probe("http://127.0.0.1:8080")
+    assert result["ok"] is False
+    assert result["status_code"] is None
+    assert "non-public" in result["error"]
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "[::1]",
+        "[fc00::1]",
+        "[fe80::1]",
+    ],
+)
+def test_every_non_public_literal_is_refused(host) -> None:
+    result = agent_endpoint.probe(f"http://{host}:8080")
+    assert result["ok"] is False
+    assert "probe refused" in result["error"]
+
+
+def test_a_hostname_resolving_to_mixed_public_and_private_is_refused(monkeypatch) -> None:
+    """A DNS answer that includes one private address must fail the whole destination.
+
+    Checking only the first address would let a hostile or misconfigured name whose A record
+    order changes pass the guard while connecting to a private one.
+    """
+    import socket
+
+    answers = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443)),
+    ]
+    monkeypatch.setattr(agent_endpoint.socket, "getaddrinfo", lambda *a, **k: answers)
+    result = agent_endpoint.probe("https://mixed.example.com")
+    assert result["ok"] is False
+    assert "non-public" in result["error"]
+    assert "10.0.0.5" in result["error"]
+
+
+def test_a_hostname_that_does_not_resolve_is_refused_before_httpx(monkeypatch) -> None:
+    import socket
+
+    def boom(*a, **k):
+        raise socket.gaierror("nope")
+
+    monkeypatch.setattr(agent_endpoint.socket, "getaddrinfo", boom)
+    result = agent_endpoint.probe("https://unresolvable.example.com")
+    assert result["ok"] is False
+    assert "cannot resolve" in result["error"]
+
+
+def test_the_allow_private_flag_lets_a_lan_panel_be_probed(settings, monkeypatch) -> None:
+    """A LAN-only deployment sets the explicit opt-in; the guard is otherwise unusable there."""
+    monkeypatch.setattr(settings, "agent_probe_allow_private", True)
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"status": "ok"}
+
+    seen: list[str] = []
+    monkeypatch.setattr("httpx.get", lambda url, **k: seen.append(url) or Response())
+    assert agent_endpoint.probe("http://127.0.0.1:8080")["ok"] is True
+    assert seen
+
+
+def test_the_allow_private_flag_defaults_off() -> None:
+    from app.config import Settings
+
+    assert Settings().agent_probe_allow_private is False
+
+
+def test_the_test_route_refuses_a_private_candidate_and_persists_nothing(admin_client) -> None:
+    r = admin_client.post(
+        "/api/v1/settings/agent-endpoint/test",
+        json={"scheme": "http", "host": "127.0.0.1", "port": 8080},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert body["status_code"] is None
+    assert "probe refused" in body["error"]
+    assert stored_value() is None
+    # The refusal is a security-relevant probe outcome and stays in the audit trail.
+    actions = [row["action"] for row in admin_client.get("/api/v1/audit?limit=20").json()["items"]]
+    assert "settings.agent_endpoint.test" in actions

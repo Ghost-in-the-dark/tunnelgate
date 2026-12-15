@@ -142,6 +142,10 @@ if [ -f "$ENV_FILE" ]; then
 else
     SECRET=$(openssl rand -base64 48 | tr -d '\n')
     ADMIN_PW=$(openssl rand -base64 24 | tr -d '\n')
+    case "$ADMIN_PW" in
+        *[0-9]*) ;;
+        *) ADMIN_PW="${ADMIN_PW}7" ;;
+    esac
     install -m 0600 /dev/null "$ENV_FILE"
     cat >"$ENV_FILE" <<EOF
 TUNNELGATE_ENV=production

@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .config import RESERVED_SLUGS, SLUG_RE
+from .security import MIN_PASSWORD_LENGTH
 
 Role = Literal["admin", "operator", "viewer"]
 OsType = Literal["linux", "freebsd", "windows"]
@@ -58,7 +59,7 @@ class SessionOut(BaseModel):
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=64)
-    password: str = Field(min_length=8, max_length=256)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
     display_name: str | None = None
     role: Role = "viewer"
 
@@ -74,7 +75,7 @@ class UserUpdate(BaseModel):
     display_name: str | None = None
     role: Role | None = None
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=8, max_length=256)
+    password: str | None = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=256)
 
 
 class UserRouterGrantsIn(BaseModel):
@@ -97,7 +98,7 @@ class UserRouterGrantsIn(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=8, max_length=256)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
 
 
 # ------------------------------------------------------------------ routers

@@ -246,10 +246,30 @@ ls -dt /var/backups/tunnelgate/update-* | tail -n +6 | xargs -r rm -rf   # keep 
 * SQLite handles this write rate easily (a few writes per router per tick). Switch to PostgreSQL
   only if you run more than one panel instance - **the panel is single-instance by design**: two
   instances would fight over `authorized_keys` and `routes.conf`.
+* **Do not add `--workers N` (or otherwise run several panel processes) without first moving the
+  in-memory state out of the process.** The login/exchange/script rate limiters
+  (`app/api/auth.py:49`, `app/api/bootstrap.py:56,64`), the single-use launch tickets
+  (`app/services/launch.py:275`) and the console tickets/sessions (`app/services/console.py:357-358`)
+  all live in process memory. With N workers a limit is enforced N times more loosely, a ticket is
+  minted in one process and can be redeemed in another (which rejects it), and a console session
+  opened on one worker is invisible to the next request. Keeping one worker is the supported
+  configuration until that state has a shared store.
 * nginx reloads on route changes only, not per poll.
 
 ## 7. Security operations
 
+* **Scope of the audit log.** The audit stream is fleet-wide: every authenticated role,
+  including `viewer`, reads every row, which names routers the account may have no grant for.
+  That is deliberate (see `docs/SECURITY.md` §8 and §10 item 12); if that is not acceptable for
+  the people you give accounts to, do not create `viewer` accounts for them.
+* **Plain-HTTP listeners must not be reachable from the LAN.** When an external reverse proxy
+  terminates TLS, restrict `:80` (and the behind-proxy `:8089` fallback) to the proxy's address
+  with nftables or ufw; otherwise anyone on the LAN can post credentials over cleartext and skip
+  the edge. See `docs/INSTALL_SERVER.md` §2 "Restrict the plain-HTTP listener".
+* **External services on the router are outside this panel.** A mihomo/Clash `external-controller`
+  (commonly `:9090`) is not part of TunnelGate. If it listens on a LAN address with CORS `*`,
+  bind it to loopback or put it behind TLS + authentication on the router; if you accept the
+  risk, record that in the deployment's risk register. The panel cannot detect or fix it.
 * Review `GET /api/v1/audit?action=router.exchange` weekly: every row should correspond to a
   router you onboarded.
 * Review `console.open`/`console.close` rows: shells are the highest-value access this system
@@ -302,3 +322,15 @@ ls -dt /var/backups/tunnelgate/update-* | tail -n +6 | xargs -r rm -rf   # keep 
 | `auth.login_failed` rate | audit | > 20/min from one IP |
 | `console.open` outside business hours | audit | per policy |
 | disk usage of `/var/lib/tunnelgate` | OS | > 80 % |
+
+### Soft-404s from the SPA
+
+The panel serves a single-page application, so any unknown path that is not under `/api/` or
+`/__tg/` returns `index.html` with HTTP **200** (`app/main.py`). An alert or external uptime check
+that only asserts `200` on an arbitrary path therefore cannot distinguish a healthy panel from a
+misrouted or captive-portal response; and path scanners probing `/.git/`, `/.env` or `/*.php` will
+all look like successful requests.
+
+Point monitoring at `/api/v1/health` (or a known API/content path) and alert on its body and last
+success, not on a bare 200 from `/`. If unknown paths ever need to fail honestly for a probe, that
+is a change to the SPA fallback in `app/main.py`, not a monitor-side filter.

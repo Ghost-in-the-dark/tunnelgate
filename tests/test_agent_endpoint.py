@@ -198,9 +198,10 @@ def test_probe_reports_an_unreachable_target_without_raising(monkeypatch) -> Non
         raise OSError("connection refused")
 
     monkeypatch.setattr("httpx.get", boom)
-    result = agent_endpoint.probe("https://panel.test")
+    # A public literal: the probe refuses non-public and unresolvable destinations before httpx.
+    result = agent_endpoint.probe("https://93.184.216.34")
     assert result["ok"] is False
-    assert result["checked_url"] == "https://panel.test/api/v1/health"
+    assert result["checked_url"] == "https://93.184.216.34/api/v1/health"
     assert "connection refused" in result["error"]
 
 
@@ -212,7 +213,7 @@ def test_probe_rejects_a_200_that_is_not_a_panel(monkeypatch) -> None:
             return {"hello": "world"}
 
     monkeypatch.setattr("httpx.get", lambda *a, **k: Response())
-    result = agent_endpoint.probe("https://panel.test")
+    result = agent_endpoint.probe("https://93.184.216.34")
     assert result["ok"] is False
     assert result["status_code"] == 200
     assert "not a TunnelGate panel" in result["error"]
@@ -226,9 +227,9 @@ def test_probe_accepts_a_healthy_panel(monkeypatch) -> None:
             return {"status": "ok", "version": "1.0.0"}
 
     monkeypatch.setattr("httpx.get", lambda *a, **k: Response())
-    result = agent_endpoint.probe("https://panel.test/")
+    result = agent_endpoint.probe("https://93.184.216.34/")
     assert result["ok"] is True
-    assert result["checked_url"] == "https://panel.test/api/v1/health"
+    assert result["checked_url"] == "https://93.184.216.34/api/v1/health"
     assert result["latency_ms"] is not None
 
 
@@ -410,10 +411,10 @@ def test_probe_passes_verify_false_to_httpx(monkeypatch) -> None:
         return Response()
 
     monkeypatch.setattr("httpx.get", fake_get)
-    result = agent_endpoint.probe("https://self.example.com", verify_tls=False)
+    result = agent_endpoint.probe("https://93.184.216.34", verify_tls=False)
     assert result["ok"] is True
     assert seen["verify"] is False
     # And the strict default is still strict.
     seen.clear()
-    agent_endpoint.probe("https://self.example.com")
+    agent_endpoint.probe("https://93.184.216.34")
     assert seen["verify"] is True

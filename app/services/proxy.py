@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -1314,12 +1315,31 @@ def _needs_write(path: Path, content: str) -> bool:
 
 
 async def run_command(command: str, timeout: float) -> tuple[int, str]:
-    """Run a shell command with a hard timeout; returns (exit code, combined output)."""
-    proc = await asyncio.create_subprocess_shell(
-        command,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
+    """Run a command with a hard timeout; returns (exit code, combined output).
+
+    The command line is split with shlex and executed directly (no shell). Shell metacharacters
+    are therefore literal arguments, not operators: a pipe, a redirect or an && chain does not
+    work in TUNNELGATE_PROXY_RELOAD_COMMAND. That is deliberate - the value runs in the panel
+    process, and a single executable plus args is all a reload needs. Use an empty command and
+    the tunnelgate-nginx-reload.path unit (or compose watcher) when validation-before-reload is
+    wanted; the shipped unit already runs its own shell wrapper.
+    """
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise ProxyError(f"reload command is not a valid command line: {command}: {exc}") from None
+    if not argv:
+        raise ProxyError("reload command is empty")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+    except OSError as exc:
+        # Wrap so the caller's last_error names the command (and the missing binary), not just
+        # an errno; the retry loop records last_error for GET /api/v1/stats.
+        raise ProxyError(f"reload command failed to start: {command}: {exc}") from None
     try:
         async with asyncio.timeout(timeout):
             out, _ = await proc.communicate()

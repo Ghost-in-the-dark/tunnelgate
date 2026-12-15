@@ -323,7 +323,7 @@ async def change_password(
         db.commit()
         raise ApiError(403, "invalid_credentials", "The current password is not correct")
 
-    problem = password_problem(payload.new_password)
+    problem = password_problem(payload.new_password, username=user.username)
     if problem:
         raise ApiError(400, "validation_error", problem)
     if payload.new_password == payload.current_password:

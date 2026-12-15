@@ -1100,3 +1100,27 @@ def test_the_environment_file_gets_both_layouts_and_the_shared_tail() -> None:
         "TUNNELGATE_ADMIN_PASSWORD=$ADMIN_PW",
     ):
         assert key in text, f"the env writer must still emit {key}"
+
+
+# ------------------------------------------------- password policy (WP-3)
+def _generated_password_block(script: Path) -> str:
+    """The lines that turn a base64 draw into TUNNELGATE_ADMIN_PASSWORD."""
+    text = script.read_text()
+    marker = "ADMIN_PW=$(openssl rand -base64 24"
+    assert marker in text, f"{script.name} must generate the admin password"
+    start = text.index(marker)
+    end = text.index("esac", start)
+    return text[start : end + len("esac")]
+
+
+def test_generated_admin_passwords_always_carry_a_digit() -> None:
+    """WP-3 rejects a single-character-class password; base64 can be all letters.
+
+    An all-letter 24-char draw is rare (~1%) but happens, and then seed-admin exits 2
+    and the install dies after writing the env file. Both installers must append a
+    digit when the draw has none.
+    """
+    for script in (QUICK_SH, REPO / "scripts" / "setup-server.sh"):
+        block = _generated_password_block(script)
+        assert "*[0-9]*)" in block, f"{script.name} must test for an existing digit"
+        assert 'ADMIN_PW="${ADMIN_PW}7"' in block, f"{script.name} must add a digit when absent"

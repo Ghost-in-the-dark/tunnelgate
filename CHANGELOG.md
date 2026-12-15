@@ -8,6 +8,57 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.4.0] - 2026-12-15
+
+Security hardening from the 2026-12-11 penetration test of a live deployment
+(`gate.manedwolf.ru`). Every item below is either a code change or a documented
+operational requirement.
+
+### Security
+
+- **Password policy raised from 8 to 12 characters, plus composition checks (WP-3).**
+  `password_problem()` now rejects passwords shorter than 12 characters, leading or trailing
+  whitespace, the password equal to the username, fewer than two of letters/digits/symbols, and
+  a built-in list of 54 common passwords. Applied to user creation/update, self-service
+  password change and `seed-admin`. Login is unaffected, so existing accounts keep working.
+  Both installers now guarantee a digit in the generated admin password (base64 could otherwise
+  draw an all-letter string, which the new rule would reject).
+- **Version moved out of the health response body (WP-6).** `GET /api/v1/health` now returns
+  only `{"status": "ok", "time": ...}` and reports the version in the
+  `X-TunnelGate-Version` response header (a `HEAD` route is served too). `update.sh` reads
+  the header first and falls back to the old body field for older panels.
+- **Duplicate security headers removed from nginx (WP-7).** The shipped vhosts hide the
+  application's copy of `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` and
+  `Permissions-Policy` and emit each exactly once at server level; the `/assets/` location
+  emits exactly one `Cache-Control` (the nginx rule previously emitted two). Guarded by
+  `tests/test_proxy.py`, including a real-nginx header count.
+- **Agent-endpoint probe is SSRF-guarded (WP-8).** By default every address the target
+  resolves to must be globally routable; loopback, RFC 1918/ULA, link-local, CGNAT and reserved
+  ranges are refused before any HTTP request. `TUNNELGATE_AGENT_PROBE_ALLOW_PRIVATE=true`
+  opts in for a panel that lives on a private network (LAN deployments must set it to probe a
+  LAN endpoint).
+- **Reload commands no longer run through a shell.** `shell=True` was removed from the sshd
+  reload and the proxy manager; commands are split with `shlex.split` and executed as an argv
+  (`create_subprocess_exec`). Shell pipes, redirection, `&&` and variable expansion no longer
+  work in `TUNNELGATE_PROXY_RELOAD_COMMAND`/`TUNNELGATE_SSHD_RELOAD_COMMAND`; external reload
+  scripts should be an executable file. `doctor` warns when a command contains shell syntax.
+
+### Documentation
+
+- **LAN perimeter (WP-1).** `docs/INSTALL_SERVER.md` §2 documents restricting the
+  plain-HTTP listener (`:80`, and the behind-proxy `:8089` fallback) to the reverse proxy's
+  address with nftables or ufw, with a verification step.
+- **Audit log scope (WP-5).** The audit stream is global by design: every authenticated role,
+  `viewer` included, reads all rows, including routers without a grant. Documented in
+  `docs/SECURITY.md` §8 and §10 item 12, `docs/API.md` Audit, and `docs/OPERATIONS.md` §7.
+- **External services (WP-2).** `docs/OPERATIONS.md` §7 notes that a mihomo/Clash
+  `external-controller` on a router is outside TunnelGate and must be hardened or accepted on
+  the router.
+- **Edge TLS flake (WP-9).** Already documented in `docs/OPERATIONS.md` (alert 112 /
+  unrecognized name) and restated in the pentest report.
+- **Operator docs** cover the 66 settings count, the new probe flag, argv-only reload commands,
+  password policy, and keeping install tokens out of argv/logs on the router.
+
 ## [1.3.2] - 2026-12-13
 
 A patch release for the two things that make a router's own web interface unusable through the

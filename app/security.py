@@ -35,7 +35,7 @@ SCRYPT_N = 2**14
 SCRYPT_R = 8
 SCRYPT_P = 1
 TOKEN_BYTES = 32
-MIN_PASSWORD_LENGTH = 8
+MIN_PASSWORD_LENGTH = 12
 
 
 # --------------------------------------------------------------------------- passwords
@@ -68,11 +68,97 @@ def verify_password(password: str, encoded: str | None) -> bool:
         return False
 
 
-def password_problem(password: str) -> str | None:
+# A short built-in list, not a dictionary: the goal is to stop the handful of passwords that
+# appear at the top of every credential-stuffing list without adding a network dependency or a
+# noisy check to every password change. Comparison is case-insensitive and exact.
+COMMON_PASSWORDS = frozenset(
+    {
+        "password",
+        "password1",
+        "password12",
+        "password123",
+        "password1234",
+        "password123!",
+        "password12345",
+        "password123456",
+        "passw0rd1234",
+        "p@ssw0rd1234",
+        "qwerty",
+        "qwerty123",
+        "qwerty1234",
+        "qwerty12345",
+        "qwerty123456",
+        "123456789012",
+        "1234567890123",
+        "111111111111",
+        "000000000000",
+        "letmein",
+        "letmein1234",
+        "letmein12345",
+        "welcome",
+        "welcome1",
+        "welcome123",
+        "welcome1234",
+        "welcome12345",
+        "changeme",
+        "changeme123",
+        "changeme1234",
+        "admin",
+        "admin123",
+        "admin1234",
+        "admin12345",
+        "admin123456",
+        "administrator",
+        "administrator1",
+        "iloveyou",
+        "iloveyou1234",
+        "monkey123456",
+        "dragon123456",
+        "baseball1234",
+        "football1234",
+        "sunshine1234",
+        "princess1234",
+        "abc123456789",
+        "abcd12345678",
+        "tunnelgate",
+        "tunnelgate1",
+        "tunnelgate12",
+        "tunnelgate123",
+        "tunnelgate1234",
+        "tunnelgate2025",
+        "tunnelgate2026",
+    }
+)
+
+
+def _character_classes(password: str) -> int:
+    """How many of letters / digits / symbols the password uses."""
+    classes = 0
+    if any(ch.isalpha() for ch in password):
+        classes += 1
+    if any(ch.isdigit() for ch in password):
+        classes += 1
+    if any(not ch.isalnum() for ch in password):
+        classes += 1
+    return classes
+
+
+def password_problem(password: str, username: str | None = None) -> str | None:
+    """Why a new password is unacceptable, or None when it is good enough.
+
+    Only password *creation* and *change* call this: existing hashes must keep verifying at
+    login even if they predate the current rules.
+    """
     if len(password) < MIN_PASSWORD_LENGTH:
         return f"password must be at least {MIN_PASSWORD_LENGTH} characters"
     if password.strip() != password:
         return "password must not start or end with whitespace"
+    if username and password.casefold() == username.casefold():
+        return "password must not be your username"
+    if _character_classes(password) < 2:
+        return "password must combine at least two of letters, digits and symbols"
+    if password.casefold() in COMMON_PASSWORDS:
+        return "password is too common; choose something less guessable"
     return None
 
 

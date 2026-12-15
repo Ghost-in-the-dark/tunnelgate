@@ -164,7 +164,7 @@ function AccountTab() {
           e.preventDefault()
           const nextErrors: Record<string, string> = {}
           if (!current) nextErrors.current_password = 'Enter your current password.'
-          if (next.length < 10) nextErrors.new_password = 'Use at least 10 characters.'
+          if (next.length < 12) nextErrors.new_password = 'Use at least 12 characters.'
           if (next !== confirm) nextErrors.confirm = 'The two passwords do not match.'
           setErrors(nextErrors)
           if (Object.keys(nextErrors).length > 0) return
@@ -279,7 +279,7 @@ function AccountTab() {
 function passwordStrength(pw: string): 0 | 1 | 2 | 3 | 4 {
   if (pw.length === 0) return 0
   let score = 0
-  if (pw.length >= 10) score += 1
+  if (pw.length >= 12) score += 1
   if (pw.length >= 14) score += 1
   if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score += 1
   if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score += 1
@@ -612,7 +612,7 @@ function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void
             variant="primary"
             icon="plus"
             loading={mutation.isPending}
-            disabled={!username.trim() || password.length < 10}
+            disabled={!username.trim() || password.length < 12}
             onClick={() => mutation.mutate()}
           >
             Create user
@@ -649,7 +649,7 @@ function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void
           value={password}
           error={errors.password}
           onChange={(e) => setPassword(e.target.value)}
-          hint="At least 10 characters. Ask them to change it after the first sign-in."
+          hint="At least 12 characters. Ask them to change it after the first sign-in."
         />
         <SelectField
           label="Role"
@@ -756,7 +756,7 @@ function EditUserModal({ user, onClose }: { user: User | null; onClose: () => vo
           value={password}
           error={errors.password}
           onChange={(e) => setPassword(e.target.value)}
-          hint="Leave empty to keep the current password. At least 10 characters."
+          hint="Leave empty to keep the current password. At least 12 characters."
         />
       </div>
     </Modal>

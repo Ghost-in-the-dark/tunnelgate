@@ -1006,6 +1006,8 @@ LIB_DIR=${TG_LIB_DIR:-}
 CLIENT_VERSION="1.0"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
+# rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
+RPCD_ACL_DIR=${TG_RPCD_ACL_DIR:-/usr/share/rpcd/acl.d}
 
 # Private working directory for this run. It is created LAZILY (only when something is actually
 # written) with umask 077 and mode 0700, and removed on exit and on SIGTERM.
@@ -1180,6 +1182,195 @@ json_quote() {
     printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n\r\t')"
 }
 
+# --- passwordless LuCI session ---------------------------------------------------------------
+# The panel opens LuCI without a password by injecting the cookie of an rpcd session this
+# agent minted over ubus. rpcd keeps sessions and their ACLs in memory, so a reboot drops them
+# and the next heartbeat re-mints one. Nothing here may stop the heartbeat: a router without
+# rpcd/LuCI still reports liveness, and the panel falls back to the operator's own cookies.
+LUCI_SESSION=""
+LUCI_SESSION_SEND=0
+
+# luci_valid_hex32 <value>: session ids and tokens are 32 lowercase hex characters.
+luci_valid_hex32() {
+    printf '%s' "$1" | grep -Eqx '[0-9a-f]{32}'
+}
+
+# luci_ubus_call <object> <method> <json>: response lands in the private temp directory.
+luci_ubus_call() {
+    [ -n "$TMP_DIR" ] || return 1
+    ubus -t 5 call "$1" "$2" "$3" >"$TMP_DIR/luci-ubus.json" 2>/dev/null
+}
+
+# luci_acl_groups: every top-level ACL group in the rpcd ACL directory, one per line, in file
+# order and deduplicated. This has to be a character-level scan: a line regex also matches
+# nested keys such as "description", "read", "write" and "file". Only strings followed by
+# ":" at brace depth 1 are top-level keys; malformed names are skipped.
+luci_acl_groups() {
+    [ -d "$RPCD_ACL_DIR" ] || return 0
+    set --
+    for _luci_json in "$RPCD_ACL_DIR"/*.json; do
+        [ -r "$_luci_json" ] || continue
+        set -- "$@" "$_luci_json"
+    done
+    [ "$#" -gt 0 ] || return 0
+    awk '
+        function is_group(k) { return k ~ /^[A-Za-z0-9_.-]+$/ }
+        BEGIN { depth = 0; in_str = 0; esc = 0; is_key = 0; pending = 0; key = "" }
+        {
+            line = $0
+            n = length(line)
+            for (i = 1; i <= n; i++) {
+                c = substr(line, i, 1)
+                if (in_str) {
+                    if (esc) {
+                        if (is_key) key = key c
+                        esc = 0
+                    } else if (c == "\\") {
+                        esc = 1
+                    } else if (c == "\"") {
+                        in_str = 0
+                        if (is_key) { is_key = 0; pending = 1 }
+                    } else if (is_key) {
+                        key = key c
+                    }
+                    continue
+                }
+                if (pending) {
+                    if (c == " " || c == "\t" || c == "\r") continue
+                    if (c == ":") {
+                        if (key != "" && is_group(key) && !(key in seen)) {
+                            seen[key] = 1
+                            print key
+                        }
+                    }
+                    key = ""
+                    pending = 0
+                }
+                if (c == "\"") {
+                    in_str = 1
+                    if (depth == 1) { is_key = 1; key = "" }
+                    else { is_key = 0 }
+                } else if (c == "{") {
+                    depth++
+                } else if (c == "}") {
+                    depth--
+                }
+            }
+        }
+    ' "$@"
+}
+
+# luci_random_token: 32 lowercase hex characters from the kernel UUID, or /dev/urandom.
+luci_random_token() {
+    _luci_rnd=""
+    if [ -r /proc/sys/kernel/random/uuid ]; then
+        _luci_rnd=$(tr -d '-' </proc/sys/kernel/random/uuid 2>/dev/null)
+    fi
+    if ! luci_valid_hex32 "$_luci_rnd"; then
+        _luci_rnd=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null |
+            hexdump -v -e '/1 "%02x"' 2>/dev/null | tr -d ' \n')
+    fi
+    if ! luci_valid_hex32 "$_luci_rnd"; then
+        _luci_rnd=$(md5sum /proc/sys/kernel/random/uuid 2>/dev/null | cut -d' ' -f1)
+    fi
+    printf '%s' "$_luci_rnd"
+}
+
+# ensure_luci_session: reuse the stored rpcd session while it is alive, otherwise mint one with
+# the scopes LuCI needs. It decides what the heartbeat body reports:
+#   LUCI_SESSION_SEND=1, LUCI_SESSION=<sid>  -> "luci_session":"<sid>"
+#   LUCI_SESSION_SEND=1, LUCI_SESSION=""     -> "luci_session":"" (a stored session went bad;
+#                                              the panel clears what it had and falls back to
+#                                              the operator's own cookies)
+#   LUCI_SESSION_SEND=0                       -> field omitted (no rpcd support, nothing stored)
+ensure_luci_session() {
+    LUCI_SESSION=""
+    LUCI_SESSION_SEND=0
+    [ -n "$TMP_DIR" ] || make_tmp_dir || return 0
+    _luci_stored=$(cfg_get luci_sid)
+    _luci_has_stored=0
+    [ -n "$_luci_stored" ] && _luci_has_stored=1
+
+    if ! command -v ubus >/dev/null 2>&1; then
+        if [ "$_luci_has_stored" = "1" ]; then
+            cfg_set luci_sid "" >/dev/null 2>&1
+            LUCI_SESSION_SEND=1
+        fi
+        return 0
+    fi
+
+    # A stored sid is only reused when it has the right shape AND the live session still
+    # carries a token: rpcd answers get for an unknown sid with an error, while an empty shell
+    # session has an empty values object.
+    if [ "$_luci_has_stored" = "1" ] && luci_valid_hex32 "$_luci_stored"; then
+        if luci_ubus_call session get "{\"ubus_rpc_session\":\"$_luci_stored\"}"; then
+            _luci_live_token=$(json_get values.token "$TMP_DIR/luci-ubus.json" 2>/dev/null)
+            if [ -n "$_luci_live_token" ]; then
+                LUCI_SESSION=$_luci_stored
+                LUCI_SESSION_SEND=1
+                return 0
+            fi
+        fi
+    fi
+
+    _luci_sid=""
+    _luci_minted=0
+    if luci_ubus_call session create '{"timeout":0}'; then
+        _luci_sid=$(json_get ubus_rpc_session "$TMP_DIR/luci-ubus.json" 2>/dev/null)
+        if luci_valid_hex32 "$_luci_sid"; then
+            _luci_token=$(luci_random_token)
+            if luci_valid_hex32 "$_luci_token"; then
+                _luci_set="{\"ubus_rpc_session\":\"$_luci_sid\",\"values\":{\"token\":\"$_luci_token\",\"username\":\"root\"}}"
+                if luci_ubus_call session set "$_luci_set"; then
+                    _luci_ok=1
+                    for _luci_scope in ubus uci file; do
+                        _luci_wild='["*","*"]'
+                        _luci_grant="{\"ubus_rpc_session\":\"$_luci_sid\",\"scope\":\"$_luci_scope\",\"objects\":[$_luci_wild]}"
+                        if ! luci_ubus_call session grant "$_luci_grant"; then
+                            _luci_ok=0
+                        fi
+                    done
+                    if [ "$_luci_ok" = "1" ]; then
+                        luci_acl_groups >"$TMP_DIR/luci-groups" 2>/dev/null
+                        _luci_objects=""
+                        while IFS= read -r _luci_group; do
+                            [ -n "$_luci_group" ] || continue
+                            if [ -n "$_luci_objects" ]; then
+                                _luci_objects="$_luci_objects,"
+                            fi
+                            _luci_objects="$_luci_objects[\"$_luci_group\",\"read\"],[\"$_luci_group\",\"write\"]"
+                        done <"$TMP_DIR/luci-groups"
+                        if [ -n "$_luci_objects" ]; then
+                            _luci_grant="{\"ubus_rpc_session\":\"$_luci_sid\",\"scope\":\"access-group\",\"objects\":[$_luci_objects]}"
+                            if ! luci_ubus_call session grant "$_luci_grant"; then
+                                _luci_ok=0
+                            fi
+                        fi
+                    fi
+                    if [ "$_luci_ok" = "1" ] && cfg_set luci_sid "$_luci_sid"; then
+                        _luci_minted=1
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    if [ "$_luci_minted" = "1" ]; then
+        LUCI_SESSION=$_luci_sid
+        LUCI_SESSION_SEND=1
+        log "luci session established"
+        return 0
+    fi
+
+    # A stored session that cannot be validated or replaced is cleared, and the empty value
+    # tells the panel to drop its copy so it falls back to normal cookies.
+    if [ "$_luci_has_stored" = "1" ]; then
+        cfg_set luci_sid "" >/dev/null 2>&1
+        LUCI_SESSION_SEND=1
+    fi
+    return 0
+}
+
 # post <url> <token> <body-file> <output-file> -> HTTP status on stdout ("" when unreachable)
 post() {
     _tg_url=$1
@@ -1262,6 +1453,10 @@ send_heartbeat() {
         printf ',"uptime_seconds":%s' "$_uptime"
         printf ',"client_version":%s' "$(json_quote "$CLIENT_VERSION")"
         [ "$1" = "1" ] && printf ',"console_installed":true'
+        # The rpcd session the panel injects as LuCI's cookie (or "" to clear a stale one).
+        if [ "${LUCI_SESSION_SEND:-0}" = "1" ]; then
+            printf ',"luci_session":%s' "$(json_quote "$LUCI_SESSION")"
+        fi
         # The credential in the body: the only channel a pre-24.10 uclient-fetch can use.
         printf ',"api_token":%s' "$(json_quote "$api_token")"
         printf '}\n'
@@ -1317,6 +1512,8 @@ if ! make_tmp_dir; then
     log "cannot create a private temporary directory under ${TMPDIR:-/tmp}; refusing to write the API token to a predictable path"
     exit 1
 fi
+
+ensure_luci_session
 
 http_code=$(send_heartbeat 0)
 case "$http_code" in

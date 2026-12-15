@@ -16,6 +16,7 @@ the installer, already bound to one router and one single-use token.
 | OpenWrt 21.02 or newer (or a stock Linux with `procd`) | `procd`, UCI, and a TLS stack that actually checks a certificate chain - see section 8. **19.07 also works**, with one extra package and one caveat: install `libustream-wolfssl` or the installer never downloads, and `tls_verify=1` is recorded but not enforced there (section 8) |
 | Outbound SSH to the panel's `ssh_port` (default 22) | the tunnel is an outbound `ssh -R`; nothing listens on the router |
 | Outbound HTTPS to the panel URL | the exchange and the heartbeat (on 19.07 see section 8 before trusting this) |
+| `ubus` and `rpcd` (part of every stock LuCI install) | optional: the agent mints an rpcd LuCI session and reports it on each heartbeat, so `admin`/`operator` open LuCI without a LuCI password. Without it the panel simply falls back to the normal LuCI login. |
 | Root shell on the router | the installer writes `/etc/config`, `/root/.ssh` and the init script |
 | Working DNS and a sane clock | TLS fails with a wrong date; the bootstrap token has a 15-minute TTL |
 | OpenSSH client (three packages, see below) | installed automatically when the client on the router is not OpenSSH |
@@ -299,6 +300,18 @@ A firmware upgrade that preserves `/etc` keeps the agent working; one that reset
 defaults removes everything except the panel-side record. In that case create a fresh install
 command in the panel and run it again - it reuses the same router row and the same ports.
 
+### Give an existing router the passwordless LuCI agent
+
+The agent code is served by the panel, so an upgrade of the panel alone does not change a router
+that is already installed. To get the rpcd LuCI session on an existing router, either mint a
+fresh install command for it in the panel (or rotate its key) and re-run the installer on the
+router - it reuses the same router row and ports - or uninstall and install again. After the
+next heartbeat the router reports a 32-hex `luci_session`, the panel stores it, and opening
+LuCI as `admin` or `operator` goes straight in without a LuCI password. `viewer` accounts
+still see LuCI's own login. On the router the session id lives in UCI
+(`tunnelgate.main.luci_sid`); the agent reuses it while `ubus call session get` still
+returns a `token`, and mints a new one after an rpcd restart or reboot.
+
 ---
 
 ## 7. When something looks wrong
@@ -317,6 +330,7 @@ command in the panel and run it again - it reuses the same router row and the sa
 | tunnel up, panel says **offline** | LuCI down or wrong `router_http_port` | `/etc/init.d/uhttpd status` |
 | panel 502 on the LuCI URL | listener up, LuCI dead | start `uhttpd`, `logread | grep uhttpd` |
 | console connects then closes | dropbear not running, or key serial not consumed yet | `logread -e tunnelgate | grep console` |
+| LuCI still asks for its own password as admin/operator | the router's agent predates passwordless LuCI, or rpcd/ubus is unavailable so the agent sent no `luci_session` | re-run the installer for that router (above); check `ubus call session get '{"ubus_rpc_session":"..."}'` works and `rpcd` is running; `viewer` accounts always get the LuCI password prompt |
 
 ### The router dials its own WAN address
 

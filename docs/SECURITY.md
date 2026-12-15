@@ -31,7 +31,7 @@ bootstrap flow, or anything in `app/security.py`.
 | A8 | MITM during onboarding | Learn the private key | TLS to the panel - and note this row assumes the agent **verifies** the certificate: with the agent endpoint's `verify_tls` off (§7) the next link in the chain, the bootstrap token, is handed to an impostor instead; `ssh-keyscan` fingerprint is compared with the value returned by the API over TLS before `known_hosts` is written; `StrictHostKeyChecking=yes` afterwards |
 | A9 | Dump of the panel database | Replay credentials | Passwords are scrypt-hashed; session and bootstrap tokens are stored as SHA-256; only public keys are stored in plaintext |
 | A10 | Operator error (deleting the wrong router) | Outage | Delete is key revocation + port release, reversible by re-creating the router (the router keeps retrying/needs a reinstall) |
-| A11 | Compromised **router** (or anything that can read the traffic reaching its LuCI) | Take over the panel: every router, every console, every mutation - not just the one device | The panel cookie is **host-only by default** (`TUNNELGATE_COOKIE_DOMAIN` unset), so the browser never sends `tg_session` to `<slug>.<suffix>`; every panel-generated router vhost additionally drops the header, in both drivers (`proxy_set_header Cookie "";` / `"delete": ["Cookie"]`); the console WS re-validates the session cookie on `console.<suffix>`, a host the browser reaches only over TLS. What a router *does* get is `tg_luci`: a signed, Host-scoped cookie for that one device, obtainable only from a single-use ticket minted by an authenticated panel request (`/__tg/launch` -> `/__tg/enter`), so it grants that router's LuCI and nothing else, and nginx forwards it to the gate in a dedicated header instead of `$http_cookie`. Replaying it against the panel is worthless: `/api/*` reads only `tg_session` from the panel host, which the browser never sends there. Enabling `COOKIE_DOMAIN` collapses this control - see §6. **In path mode's merged layout this row is weakened**: the router's page is same-origin with the panel, so it does not need to *receive* `tg_session` to use it - the browser sends it on same-origin requests the router's script issues, and a same-origin script can read the CSRF cookie. The cookie strip and the host-only default still hold against exfiltration; nothing holds against same-origin abuse. **It is also no longer confined to the one device**: the same session that reads `/api/...` also reaches `/<other-slug>/`, so one compromised router can read every *other* router's LuCI - see §6.2. See §6.1 |
+| A11 | Compromised **router** (or anything that can read the traffic reaching its LuCI) | Take over the panel: every router, every console, every mutation - not just the one device | The panel cookie is **host-only by default** (`TUNNELGATE_COOKIE_DOMAIN` unset), so the browser never sends `tg_session` to `<slug>.<suffix>`; every panel-generated router vhost additionally rebuilds the `Cookie` header from the gate's `X-Tg-Luci-Cookies` response (or the browser's own `sysauth*` cookies) in both drivers, never forwarding the panel session; the console WS re-validates the session cookie on `console.<suffix>`, a host the browser reaches only over TLS. What a router *does* get is `tg_luci`: a signed, Host-scoped cookie for that one device, obtainable only from a single-use ticket minted by an authenticated panel request (`/__tg/launch` -> `/__tg/enter`), so it grants that router's LuCI and nothing else, and nginx forwards it to the gate in a dedicated header instead of `$http_cookie`. Replaying it against the panel is worthless: `/api/*` reads only `tg_session` from the panel host, which the browser never sends there. Enabling `COOKIE_DOMAIN` collapses this control - see §6. **In path mode's merged layout this row is weakened**: the router's page is same-origin with the panel, so it does not need to *receive* `tg_session` to use it - the browser sends it on same-origin requests the router's script issues, and a same-origin script can read the CSRF cookie. The cookie strip and the host-only default still hold against exfiltration; nothing holds against same-origin abuse. **It is also no longer confined to the one device**: the same session that reads `/api/...` also reaches `/<other-slug>/`, so one compromised router can read every *other* router's LuCI - see §6.2. See §6.1 |
 
 ### Explicitly out of scope
 
@@ -372,12 +372,13 @@ What still holds in merged mode, and why it is not a free pass for the router:
 
 * `tg_session` is `HttpOnly`, so script cannot read the cookie value itself - it does not need to,
   the browser sends it;
-* the panel vhost rebuilds the browser `Cookie` header before proxying to a router from LuCI's
-  own session names only (`sysauth`, `sysauth_http`, `sysauth_https`), so the router's *server*
-  never receives `tg_session`; a compromised router can act through the victim's browser but
-  cannot lift the session out and reuse it elsewhere. The narrowing is a *replacement* of the
-  header, not a deletion of it: LuCI sets its own session cookie and must be able to send it
-  back, and erasing the header is what made every router page load as an anonymous visitor;
+* the panel vhost rebuilds the browser `Cookie` header before proxying to a router from the
+  gate's `X-Tg-Luci-Cookies` response (or the browser's `sysauth`, `sysauth_http`,
+  `sysauth_https` cookies), so the router's *server* never receives `tg_session`; a
+  compromised router can act through the victim's browser but cannot lift the session out and
+  reuse it elsewhere. The narrowing is a *replacement* of the header, not a deletion of it:
+  LuCI sets its own session cookie and must be able to send it back, and erasing the header is
+  what made every router page load as an anonymous visitor;
 * router access is still gated by `auth_request` and the single-use launch ticket, so an
   unauthenticated visitor cannot reach router content either way;
 * `TUNNELGATE_COOKIE_DOMAIN` must stay unset in every layout (§6).
@@ -714,15 +715,18 @@ assumption).
 6. **Audit is application-level.** A VPS root attacker can edit the DB. Forward the journal.
 7. **`luci.open` audit is throttled** - bursty access shows one row per minute per user/router,
    not every request.
-8. **The cookie narrowing only covers panel-generated vhosts.** Both drivers do it now -
-   `render_nginx()` emits `proxy_set_header Cookie "sysauth=$cookie_sysauth; ..."` and
-   `render_caddy_route()` sets the same three names from `{http.request.cookie.<name>}` - so a
+8. **The cookie narrowing only covers panel-generated vhosts.** Both drivers do it now:
+   the auth subrequest returns `X-Tg-Luci-Cookies`, nginx captures it with `auth_request_set`
+   and sends `proxy_set_header Cookie $tg_luci_cookie;`, and `render_caddy_route()` does the
+   same through a `vars` handler and `{http.vars.tg_luci_cookie}` - so a
    `PROXY_DRIVER=caddy` deployment is no longer weaker than nginx on this point. It is a
-   narrowing, not a strip: the header is rebuilt from LuCI's own session names so the router's
-   UI keeps working, and `tg_session` is withheld by omission. What remains true: a hand-written
-   vhost, a second proxy added in front of the routers, or anything that bypasses the renderer
-   inherits no narrowing. The host-only default (§6) is the control that survives all of that;
-   the narrowing is a second layer. Do not enable `TUNNELGATE_COOKIE_DOMAIN` and rely on it.
+   narrowing, not a strip: the gate injects an agent-minted LuCI session for `admin`/`operator`
+   when the router reported one, and otherwise rebuilds the header from LuCI's own session names,
+   so the router's UI keeps working while `tg_session` is withheld by omission. What remains
+   true: a hand-written vhost, a second proxy added in front of the routers, or anything that
+   bypasses the renderer inherits no narrowing. The host-only default (§6) is the control that
+   survives all of that; the narrowing is a second layer. Do not enable
+   `TUNNELGATE_COOKIE_DOMAIN` and rely on it.
 9. **`tg_luci` is a per-router grant, not per-request authorisation.** It is a stateless signed
    cookie (§6) with a 60-minute lifetime: it cannot be revoked individually, it is re-checked
    against the account only (a disabled user is refused), and it keeps working for its full
@@ -744,7 +748,17 @@ assumption).
     grants narrow who may open what but do not help here: the operator legitimately holds the
     grants. If any router is less trusted than the panel host - and a cheap internet-facing device
     usually is - use the separate layout.
-12. **Audit is global, not per-router.** Any authenticated account, including `viewer`,
+12. **Passwordless LuCI is full LuCI admin.** When a router agent reports an rpcd session,
+    `admin` and `operator` accounts get its `sysauth*` cookies injected by the gate, so they
+    reach that router's LuCI with the ACLs the agent granted (every top-level
+    `/usr/share/rpcd/acl.d/*.json` group, read+write) without the router's own LuCI password.
+    The panel gate and `can_access_router` are then the only access check; `viewer` accounts
+    and routers without a reported session keep the browser-cookie fallback and the normal
+    LuCI prompt. The session lives in rpcd memory (re-minted after an rpcd restart or reboot),
+    and a panel RCE or DB reader can obtain the stored session id, so treat the panel as
+    holding router LuCI admin. Revoking/rotating a router's tunnel key deletes the stored
+    session id.
+13. **Audit is global, not per-router.** Any authenticated account, including `viewer`,
     can read the full audit stream via `GET /api/v1/audit`; rows name routers the account has
     no grant for. This is a deliberate product decision (the audit log is a fleet-wide record,
     not a per-router resource), documented in §8. If a deployment needs per-router audit

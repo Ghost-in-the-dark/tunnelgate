@@ -1543,6 +1543,23 @@ def _check_launch(settings: Settings, report: Report) -> None:
     else:
         report.ok("launch config", "/__tg/enter is served and the gate sees the router cookie")
 
+    # Passwordless LuCI: the gate answers with X-Tg-Luci-Cookies and the router location must
+    # capture it into $tg_luci_cookie and send that as the upstream Cookie header. Without this
+    # an upgraded panel still works (the browser's own LuCI cookies fall back), but a router
+    # that reports an agent-minted rpcd session is silently ignored - the exact kind of
+    # "it should work by now" state that only a config reader can spot.
+    if not empty_fleet and "/__tg/enter" in routes_text:
+        wired = "auth_request_set $tg_luci_cookie $upstream_http_x_tg_luci_cookies;" in routes_text
+        if not wired:
+            report.warn(
+                "luci auto-login",
+                "router locations do not capture the gate's X-Tg-Luci-Cookies header",
+                "python -m app.cli render-proxy   # then reload nginx (the .path unit does it); "
+                "without it, routers with an agent-minted LuCI session still ask for a password",
+            )
+        else:
+            report.ok("luci auto-login", "router locations use the gate-injected LuCI cookie")
+
 
 def _check_agent_endpoint(settings: Settings, report: Report) -> None:
     """The address a router is told to dial - the one value an install cannot recover from.

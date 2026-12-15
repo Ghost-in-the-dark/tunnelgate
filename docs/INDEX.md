@@ -52,7 +52,7 @@ listed below with the question it answers; if you already know your symptom, jum
 
 | Document | Read this when |
 |---|---|
-| [README.md](README.md) | you want the guided tour: screenshots, feature tables, install walkthrough, repository layout and the twelve known limitations |
+| [README.md](README.md) | you want the guided tour: screenshots, feature tables, install walkthrough, repository layout and the thirteen known limitations |
 | [../README.md](../README.md) | you only want the front page: what it is, one install command, and where the documentation is |
 | [docs/INSTALL_SERVER.md](INSTALL_SERVER.md) | you are installing, moving or reconfiguring the panel host, or running it behind a proxy/load balancer |
 | [docs/CONFIGURATION.md](CONFIGURATION.md) | you need the meaning, default or failure mode of any `TUNNELGATE_` setting |

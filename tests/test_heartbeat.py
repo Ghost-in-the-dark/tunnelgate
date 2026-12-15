@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import json
 
-from app.models import Router, RouterRuntime
+from app.models import Router, RouterLuciSession, RouterRuntime
 
 
 def _basic(token: str) -> dict[str, str]:
@@ -290,3 +290,75 @@ def test_heartbeat_accepts_the_colon_less_basic_payload(api, client):
     encoded = base64.b64encode(installed["api_token"].encode()).decode()
     r = _beat(client, installed["id"], headers={"Authorization": f"Basic {encoded}"})
     assert r.status_code == 200, r.text
+
+
+# ------------------------------------------------------------------- passwordless LuCI
+def test_heartbeat_stores_an_agent_minted_luci_session(api, client, db):
+    installed = _install(api, client)
+    sid = "a" * 32
+    r = _beat(
+        client,
+        installed["id"],
+        headers=_basic(installed["api_token"]),
+        body={"hostname": "openwrt", "luci_session": sid},
+    )
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    row = db.get(RouterLuciSession, installed["id"])
+    assert row is not None
+    assert row.sid == sid
+    assert row.username == "root"
+
+
+def test_heartbeat_updates_and_clears_the_luci_session(api, client, db):
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    first = "a" * 32
+    second = "b" * 32
+    _beat(client, installed["id"], headers=headers, body={"luci_session": first})
+    _beat(client, installed["id"], headers=headers, body={"luci_session": second})
+    db.expire_all()
+    assert db.get(RouterLuciSession, installed["id"]).sid == second
+
+    # An empty value withdraws the stale session the agent noticed had died.
+    r = _beat(client, installed["id"], headers=headers, body={"luci_session": ""})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert db.get(RouterLuciSession, installed["id"]) is None
+
+
+def test_heartbeat_leaves_the_luci_session_alone_when_the_field_is_absent(api, client, db):
+    """An older agent, or a router without rpcd, must not wipe a working session."""
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    _beat(client, installed["id"], headers=headers, body={"luci_session": "c" * 32})
+    _beat(client, installed["id"], headers=headers, body={"hostname": "openwrt"})
+    db.expire_all()
+    assert db.get(RouterLuciSession, installed["id"]).sid == "c" * 32
+
+
+def test_heartbeat_ignores_a_malformed_luci_session(api, client, db):
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    for bad in ("not-hex", "A" * 31, "g" * 32, "<script>", "a" * 33):
+        r = _beat(client, installed["id"], headers=headers, body={"luci_session": bad})
+        assert r.status_code == 200, (bad, r.text)
+    db.expire_all()
+    assert db.get(RouterLuciSession, installed["id"]) is None
+
+
+def test_revoking_a_key_clears_the_luci_session(api, admin_client, client, db):
+    installed = _install(api, client)
+    _beat(
+        client,
+        installed["id"],
+        headers=_basic(installed["api_token"]),
+        body={"luci_session": "d" * 32},
+    )
+    db.expire_all()
+    assert db.get(RouterLuciSession, installed["id"]) is not None
+    # The admin rotate endpoint revokes the old key; the old session must go with it.
+    rotated = admin_client.post(f"/api/v1/routers/{installed['id']}/rotate-key")
+    assert rotated.status_code == 200, rotated.text
+    db.expire_all()
+    assert db.get(RouterLuciSession, installed["id"]) is None

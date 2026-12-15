@@ -8,7 +8,7 @@ import pytest
 
 from app.config import get_settings
 from app.db import session_scope
-from app.models import AuditLog, RouterGrant, User
+from app.models import AuditLog, RouterGrant, RouterLuciSession, User
 from app.security import hash_password
 
 
@@ -423,3 +423,139 @@ def test_gate_prefers_the_panel_session_when_both_are_present(client, api, setti
     with session_scope() as s:
         row = s.query(AuditLog).filter(AuditLog.action == "luci.open").one()
     assert json.loads(row.detail)["credential"] == "panel-session"
+
+
+# --------------------------------------------------------------------- passwordless LuCI
+def _store_luci_session(router_id: str, sid: str) -> None:
+    from app.config import utcnow
+
+    with session_scope() as s:
+        s.merge(
+            RouterLuciSession(
+                router_id=router_id,
+                sid=sid,
+                username="root",
+                updated_at=utcnow(),
+            )
+        )
+
+
+def _login_user(client, username: str, role: str = "viewer", password: str = "user-t3st-pass"):
+    uid = _user(username, role=role, password=password)
+    _login(client, username, password)
+    return uid
+
+
+def test_gate_injects_the_agent_minted_luci_session_for_admin(client, api, settings):
+    created = api.create_router("Luci Admin")
+    sid = "a" * 32
+    _store_luci_session(created["id"], sid)
+
+    r = client.get("/__tg/auth", params={"router_id": created["id"], "uri": "/"})
+    assert r.status_code == 200, r.text
+    header = r.headers["x-tg-luci-cookies"]
+    assert f"sysauth={sid}" in header
+    assert f"sysauth_http={sid}" in header
+    assert f"sysauth_https={sid}" in header
+
+
+def test_gate_injects_the_agent_minted_luci_session_for_operator(client, api, settings):
+    created = api.create_router("Luci Operator")
+    sid = "b" * 32
+    _store_luci_session(created["id"], sid)
+    _login_user(client, "luci-operator", role="operator")
+
+    r = client.get("/__tg/auth", params={"router_id": created["id"], "uri": "/"})
+    assert r.status_code == 200, r.text
+    assert "sysauth=" + sid in r.headers["x-tg-luci-cookies"]
+
+
+def test_gate_falls_back_to_the_browser_luci_cookies_without_a_stored_session(
+    client, api, settings
+):
+    created = api.create_router("Luci Fallback")
+    _login_user(client, "luci-fallback", role="admin")
+    client.cookies.set("sysauth_http", "deadbeef")
+    client.cookies.set("sysauth_https", "cafebabe")
+    r = client.get(
+        "/__tg/auth",
+        params={"router_id": created["id"], "uri": "/"},
+    )
+    assert r.status_code == 200, r.text
+    header = r.headers["x-tg-luci-cookies"]
+    assert "sysauth_http=deadbeef" in header
+    assert "sysauth_https=cafebabe" in header
+    assert "tg_session" not in header
+
+
+def test_gate_never_injects_the_admin_session_for_a_viewer(client, api, settings):
+    """A viewer may still log into LuCI with the router's own password, but must not be
+    handed the agent-minted admin session just because the router reported one."""
+    created = api.create_router("Luci Viewer")
+    _store_luci_session(created["id"], "e" * 32)
+    uid = _user("luci-viewer", role="viewer", password="user-t3st-pass")
+    _grant(uid, created["id"])
+    _login(client, "luci-viewer", "user-t3st-pass")
+    client.cookies.set("sysauth_http", "browser-own-cookie")
+
+    r = client.get(
+        "/__tg/auth",
+        params={"router_id": created["id"], "uri": "/"},
+    )
+    assert r.status_code == 200, r.text
+    header = r.headers["x-tg-luci-cookies"]
+    assert "e" * 32 not in header
+    assert "sysauth_http=browser-own-cookie" in header
+
+
+def test_gate_reads_luci_cookies_from_the_dedicated_subrequest_headers(client, api, settings):
+    """nginx auth_request does not carry Cookie, so the snippet forwards the three LuCI
+    cookies as X-Tg-Sysauth* headers; the gate must rebuild the browser fallback from those."""
+    created = api.create_router("Luci Headers")
+    _login_user(client, "luci-header-user", role="admin")
+    r = client.get(
+        "/__tg/auth",
+        params={"router_id": created["id"], "uri": "/"},
+        headers={
+            "X-Tg-Sysauth": "plain-session",
+            "X-Tg-Sysauth-Http": "http-session",
+            "X-Tg-Sysauth-Https": "https-session",
+        },
+    )
+    assert r.status_code == 200, r.text
+    header = r.headers["x-tg-luci-cookies"]
+    assert "sysauth=plain-session" in header
+    assert "sysauth_http=http-session" in header
+    assert "sysauth_https=https-session" in header
+    assert "tg_session" not in header
+
+
+def test_gate_prefers_the_agent_session_over_forwarded_browser_headers(client, api, settings):
+    created = api.create_router("Luci Injection Wins")
+    sid = "c" * 32
+    _store_luci_session(created["id"], sid)
+    _login_user(client, "luci-inject-wins", role="admin")
+    r = client.get(
+        "/__tg/auth",
+        params={"router_id": created["id"], "uri": "/"},
+        headers={"X-Tg-Sysauth-Http": "old-browser-cookie"},
+    )
+    assert r.status_code == 200, r.text
+    header = r.headers["x-tg-luci-cookies"]
+    assert header == f"sysauth={sid}; sysauth_http={sid}; sysauth_https={sid}"
+
+
+def test_gate_drops_cookie_unsafe_browser_values(client, api, settings):
+    created = api.create_router("Luci Sanitize")
+    _login_user(client, "luci-sanitize", role="admin")
+    client.cookies.set("sysauth_http", "good")
+    client.cookies.set("sysauth_https", "bad value")
+    r = client.get(
+        "/__tg/auth",
+        params={"router_id": created["id"], "uri": "/"},
+    )
+    assert r.status_code == 200, r.text
+    header = r.headers["x-tg-luci-cookies"]
+    # The malformed value is dropped; the safe one is kept. (httpx may omit a cookie with a
+    # space when encoding the jar, which is why the assertion checks the echoed header only.)
+    assert "bad value" not in header

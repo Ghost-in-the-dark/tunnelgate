@@ -83,19 +83,13 @@ server {
     location / {
         # Every request - HTML, XHR, WebSocket - is authorised before it is proxied.
         auth_request /__tg/auth;
+        auth_request_set $tg_luci_cookie $upstream_http_x_tg_luci_cookies;
         error_page 401 = @tg_login;
 
-        # No browser cookie reaches the router's LuCI. Without this line the browser's
-        # Cookie header is forwarded verbatim to 127.0.0.1:<tunnel_port> - and although
-        # the browser does not send tg_session to this host, it DOES send tg_luci, the
-        # router's own launch cookie. LuCI never needs it (the gate has already accepted
-        # it), so forwarding it would hand a device a live credential for itself. An empty
-        # value tells nginx to drop the header instead of passing it through.
-        # The gate gets tg_luci through the dedicated header set in routes.auth.conf, so
-        # dropping the whole Cookie header here costs nothing. If a future LuCI needs a
-        # cookie of its own, re-add it EXPLICITLY here from a dedicated variable - never by
-        # removing this line.
-        proxy_set_header Cookie "";
+        # The gate answers with X-Tg-Luci-Cookies: the agent-minted rpcd session for an
+        # admin/operator on a passwordless router, or the browser's own LuCI session
+        # cookies otherwise. It never contains tg_session or tg_luci.
+        proxy_set_header Cookie $tg_luci_cookie;
 
         proxy_pass http://<bind>:<tunnel_port>;
         proxy_http_version 1.1;

@@ -18,6 +18,7 @@ must not turn green in the UI, or "online" would mean "the client said so".
 from __future__ import annotations
 
 import logging
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Request
@@ -25,7 +26,13 @@ from fastapi import APIRouter, Header, Request
 from ..config import utcnow
 from ..deps import DbSession, SettingsDep, client_ip
 from ..errors import ApiError
-from ..models import STATUS_AWAITING, STATUS_OFFLINE, STATUS_ONLINE, Router
+from ..models import (
+    STATUS_AWAITING,
+    STATUS_OFFLINE,
+    STATUS_ONLINE,
+    Router,
+    RouterLuciSession,
+)
 from ..schemas import HeartbeatIn, HeartbeatOut, iso
 from ..services import agent_endpoint
 from ..services import keys as keys_service
@@ -34,6 +41,42 @@ from .bootstrap import json_object, token_from_request, validated_fields, with_c
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/routers", tags=["heartbeat"])
+
+_LUCI_SID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _store_luci_session(db, router: Router, raw: str | None) -> None:
+    """Record or withdraw the agent-minted LuCI session id.
+
+    Absent/None means "the agent said nothing" - leave the stored row as it was so older
+    agents, and routers without rpcd, do not wipe a working session. An empty string
+    withdraws it (the agent noticed the rpcd session died). Anything else is accepted only
+    when it looks like an rpcd session id; a malformed value is ignored.
+    """
+    if raw is None:
+        return
+    sid = raw.strip().lower() if isinstance(raw, str) else ""
+    row = db.get(RouterLuciSession, router.id)
+    if not sid:
+        if row is not None:
+            db.delete(row)
+        return
+    if not _LUCI_SID_RE.fullmatch(sid):
+        log.warning("router %s reported a malformed luci_session id; ignoring", router.slug)
+        return
+    if row is None:
+        db.add(
+            RouterLuciSession(
+                router_id=router.id,
+                sid=sid,
+                username="root",
+                updated_at=utcnow(),
+            )
+        )
+    else:
+        row.sid = sid
+        row.username = "root"
+        row.updated_at = utcnow()
 
 
 def _authenticate(db, router_id: str, supplied: str | None) -> Router:
@@ -121,6 +164,8 @@ async def heartbeat(
     # panel (new hostname, TLS in front, another port) cannot re-run the installer on devices
     # that are already in the field - and without it they would silently rot on the old address.
     desired = {"heartbeat_url": _heartbeat_url(item, db, settings)}
+
+    _store_luci_session(db, item, data.get("luci_session"))
 
     db.commit()
     db.refresh(item)

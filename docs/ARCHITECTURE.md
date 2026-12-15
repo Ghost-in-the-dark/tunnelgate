@@ -305,9 +305,9 @@ sequenceDiagram
     NG->>API: subrequest GET /__tg/auth?router_id=<id>&uri=$request_uri<br/>(X-Tg-Luci-Cookie: $cookie_tg_luci)
     API->>API: tg_luci valid for THIS router? account active? router known?
     alt authorised
-        API-->>NG: 200 + X-Tg-User, X-Tg-Role, X-Tg-Router
+        API-->>NG: 200 + X-Tg-User, X-Tg-Role, X-Tg-Router, X-Tg-Luci-Cookies
         NG->>API: (audit) luci.open once per user+router+minute
-        NG->>SSH: proxy_pass http://127.0.0.1:20001   (Cookie header deleted)
+        NG->>SSH: proxy_pass http://127.0.0.1:20001   (Cookie: $tg_luci_cookie - LuCI session only)
         SSH->>R80: forwards over the existing SSH channel
         R80-->>OP: LuCI HTML
         OP->>NG: WebSocket /cgi-bin/luci/... (LuCI uses WS for RPC)
@@ -333,13 +333,21 @@ Four properties matter here:
    whole domain is still not part of a correct deployment.
 3. **Exactly one cookie reaches the auth subrequest, and only LuCI's own reaches the router.**
    The snippet forwards `$cookie_tg_luci` in a dedicated header rather than `$http_cookie`, so
-   nothing else the browser holds can influence the gate. The proxied request rebuilds the
-   `Cookie` header as `sysauth`, `sysauth_http` and `sysauth_https` only - the three names
-   LuCI uses for its own session, with a plain-HTTP and a TLS spelling. A blanket
-   `proxy_set_header Cookie "";` was the earlier behaviour and it was wrong: LuCI signs a
-   visitor in, sets `sysauth_http`, and then has to send it back, so blanking the header made
-   every page load as an anonymous visitor however recently the operator had just authenticated.
-   The panel session is withheld by omission instead of by erasure.
+   nothing else the browser holds can influence the gate. The gate's 200 response carries
+   `X-Tg-Luci-Cookies` - the complete `Cookie` header to send to LuCI, and a subrequest-only
+   header the browser never sees. nginx captures it with `auth_request_set $tg_luci_cookie
+   $upstream_http_x_tg_luci_cookies;` and the proxied request sends `proxy_set_header Cookie
+   $tg_luci_cookie;` (Caddy: a `vars` handler plus `{http.vars.tg_luci_cookie}`). When the
+   router has reported an agent-minted rpcd session and the caller is `admin`/`operator`, the
+   gate puts `sysauth=<sid>; sysauth_http=<sid>; sysauth_https=<sid>` there - the three names
+   LuCI uses for its own session, with a plain-HTTP and a TLS spelling - so no LuCI password is
+   asked for. Otherwise it rebuilds the same three names from the browser's own cookies
+   (cookie-safe values only), so a viewer or a router without a session still signs in to LuCI
+   directly. A blanket `proxy_set_header Cookie "";` was the earlier behaviour and it was
+   wrong: LuCI signs a visitor in, sets `sysauth_http`, and then has to send it back, so
+   blanking the header made every page load as an anonymous visitor however recently the
+   operator had just authenticated. The panel session is withheld by omission instead of by
+   erasure.
 4. **Fail closed.** `auth_request` treats anything but a 2xx as "deny" and `error_page 401`
    redirects to the panel login. If the panel is down, the router UIs are unreachable rather
    than open. `/__tg/enter` is the one location outside `auth_request`, and it fails closed
@@ -383,10 +391,11 @@ from `routes.conf`. Nothing else changes - the four properties hold in both. Wha
 a compromised router can reach: in the merged layout, the panel's origin.
 
 The `tg_luci` cookie is narrowed to `Path=/<slug>/`, so it is never sent to the panel, to
-another router's prefix, or to the gateway root. The panel hop rebuilds `Cookie` from LuCI's
-own session names (`sysauth`, `sysauth_http`, `sysauth_https`) and nothing else, so LuCI sees
-neither the panel session nor the router cookie while still being able to keep the session it
-sets for itself.
+another router's prefix, or to the gateway root. The panel hop rebuilds `Cookie` from the
+gate's `X-Tg-Luci-Cookies` response - the agent-minted LuCI session for `admin`/`operator`
+when the router reported one, LuCI's own `sysauth*` cookies otherwise - and nothing else, so
+LuCI sees neither the panel session nor the router cookie while still being able to keep the
+session it sets for itself.
 
 ## 6. Console sequence (web shell)
 
@@ -492,6 +501,7 @@ erDiagram
     User ||--o{ MfaChallenge : "challenges"
     Router ||--o{ BootstrapToken : "issued"
     Router ||--o| RouterRuntime : "observed"
+    Router ||--o| RouterLuciSession : "passwordless LuCI"
     Router ||--o{ ConsoleSession : "shells"
     Router {
         string id PK
@@ -510,6 +520,12 @@ erDiagram
         bool tunnel_present
         bool health_ok
         datetime observed_at
+    }
+    RouterLuciSession {
+        string router_id PK
+        string sid
+        string username
+        datetime updated_at
     }
     BootstrapToken {
         string id PK

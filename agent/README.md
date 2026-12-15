@@ -8,7 +8,7 @@ POSIX sh (busybox ash / dash) code that runs on the router. Operator-facing docu
     tunnelgate.init     procd service, installed as /etc/init.d/tunnelgate
     lib/json.sh         POSIX awk JSON reader (no jq on OpenWrt)
     lib/ssh-loop.sh     reconnect loop, installed as /usr/bin/ssh-loop
-    lib/heartbeat.sh    heartbeat + console-key delivery, installed as /usr/bin/tunnelgate-heartbeat
+    lib/heartbeat.sh    heartbeat + console-key delivery + rpcd LuCI session mint, installed as /usr/bin/tunnelgate-heartbeat
 
 ## install.sh ships the other four
 
@@ -254,6 +254,26 @@ key, unlike the tunnel key, which has `no-pty` and `command="/bin/false"`. Neith
 can open anything the other can: the tunnel key may only listen on its two authorized
 reverse ports, the console key may only get a shell from the allowed source address.
 
+## Passwordless LuCI (rpcd session)
+
+LuCI signs a browser in by setting a cookie whose value is an rpcd/ubus session id.
+`lib/heartbeat.sh` therefore mints one locally and reports it in the heartbeat body as
+`luci_session`: `ubus call session create {"timeout":0}`, `session set` with a random
+`token` and `username=root`, then `session grant` for the `ubus`, `uci` and `file`
+scopes plus one `access-group` grant for every top-level group parsed from
+`/usr/share/rpcd/acl.d/*.json` (read and write). The session id is 32 lowercase hex,
+stored in UCI as `tunnelgate.main.luci_sid`, reused while `session get` still returns its
+`token`, and re-minted after an rpcd restart or reboot. If ubus/rpcd is missing the agent
+omits the field; if a stored session can no longer be validated it sends `""` so the panel
+clears its row. Both heartbeats in a run (the initial one and the `console_installed`
+confirmation) carry the same id. The panel injects the id only for `admin`/`operator` and
+never for `viewer`; see `app/api/gate.py` and `app/api/heartbeat.py`.
+
+```sh
+# ad-hoc check on the router
+ubus call session get '{"ubus_rpc_session":"<sid from uci get tunnelgate.main.luci_sid>"}'
+```
+
 The rewrite is atomic (temp file, `chmod 600`, `mv`) because a half-written
 `authorized_keys` would lock the operator out of dropbear, which is exactly the state
 nobody can debug remotely. Only lines ending in `tunnelgate-console` are replaced; other
@@ -268,6 +288,9 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 * The public key installed on the panel is restricted with `permitlisten` for exactly the two
   reverse ports, plus `no-pty`, `command="/bin/false"` and `permitopen="127.0.0.1:1"` (`none` is
   an sshd_config-only keyword: as a key option sshd rejects the entire line).
+* The rpcd session the heartbeat mints grants LuCI's full ACL set (every top-level group,
+  read+write). It is stored on the panel in `router_luci_sessions` and injected only for
+  `admin`/`operator`; a panel RCE or DB reader can therefore obtain router LuCI admin.
 * The console key the heartbeat installs is restricted with `no-port-forwarding`,
   `no-agent-forwarding` and `no-X11-forwarding`; it keeps a pty because an interactive shell
   is the point. There is no `from=`: dropbear does not implement that option and discards the

@@ -29,7 +29,6 @@ from app.services import proxy as proxy_module
 from app.services.launch import cookie_header_name, launch_url
 from app.services.proxy import (
     CADDY_ROUTE_PREFIX,
-    LUCI_COOKIE_HEADER,
     ProxyError,
     ProxyManager,
     RouteSpec,
@@ -162,7 +161,8 @@ def test_render_nginx_strips_the_panel_cookie_before_the_router(db, settings, ed
     # Not a blanket "Cookie \"\"": LuCI needs its OWN session cookie, and a blank header was
     # what made every LuCI page load as an anonymous visitor however recently the operator had
     # signed in. Only the panel's session names are withheld - see LUCI_COOKIE_HEADER.
-    assert 'proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";' in block
+    assert "proxy_set_header Cookie $tg_luci_cookie;" in block
+    assert "auth_request_set $tg_luci_cookie $upstream_http_x_tg_luci_cookies;" in block
     assert settings.cookie_name not in block.split("proxy_set_header Cookie")[1].split(";")[0]
     assert 'proxy_set_header Cookie "";' not in block
 
@@ -182,9 +182,12 @@ def test_render_caddy_route_deletes_the_cookie_before_the_router(db, settings, e
     # simply not in the header, so it is still withheld.
     assert "delete" not in router_headers
     forwarded = "; ".join(router_headers["set"]["Cookie"])
-    assert "http.request.cookie.sysauth_http" in forwarded
-    assert "http.request.cookie.sysauth_https" in forwarded
+    assert forwarded == "{http.vars.tg_luci_cookie}"
     assert "tg_session" not in forwarded
+    # The auth step must capture the gate's Cookie header into that variable.
+    success = [entry for entry in auth["handle_response"] if entry["match"] == {"status_code": [2]}]
+    assert success, "the 2xx branch carrying X-Tg-Luci-Cookies is missing"
+    assert "X-Tg-Luci-Cookies" in json.dumps(success[0])
 
 
 def test_render_nginx_serves_the_launch_handoff_outside_the_gate(db, settings, edge):
@@ -256,6 +259,16 @@ def test_auth_snippet_builds_the_panel_subrequest(settings):
     assert "proxy_method GET;" in snippet
     assert "proxy_pass_request_body off;" in snippet
     assert 'proxy_set_header Content-Length "";' in snippet
+
+
+def test_auth_snippet_forwards_the_browser_luci_cookies_as_headers(settings):
+    """nginx auth_request never carries the browser's Cookie header, so the snippet must
+    forward the three LuCI session cookies under their own header names; the gate rebuilds
+    its fallback Cookie header from them."""
+    snippet = render_nginx_auth_snippet(settings)
+    assert "proxy_set_header X-Tg-Sysauth $cookie_sysauth;" in snippet
+    assert "proxy_set_header X-Tg-Sysauth-Http $cookie_sysauth_http;" in snippet
+    assert "proxy_set_header X-Tg-Sysauth-Https $cookie_sysauth_https;" in snippet
 
 
 def test_auth_snippet_redirects_a_human_to_the_panel_login(settings):
@@ -1058,7 +1071,7 @@ def test_merged_layout_keeps_the_router_cookie_scoping(db, settings, edge):
     _merged_path_settings(settings)
     block = render_nginx(load_routes(db), settings)
     assert "proxy_cookie_path / /edge-one/;" in block
-    assert 'proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";' in block
+    assert "proxy_set_header Cookie $tg_luci_cookie;" in block
     assert 'proxy_set_header Cookie "";' not in block
 
 
@@ -1101,7 +1114,8 @@ def test_render_nginx_path_forwards_exactly_one_cookie_to_the_gate(db, settings,
     assert f"proxy_set_header {header} $cookie_{settings.router_cookie_name};" in block
     # The router upstream sees ONLY LuCI's own session cookie names. The gate already
     # authorised the operator, and the panel's session must never be handed to a router.
-    assert 'proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";' in block
+    assert "proxy_set_header Cookie $tg_luci_cookie;" in block
+    assert "auth_request_set $tg_luci_cookie $upstream_http_x_tg_luci_cookies;" in block
     assert 'proxy_set_header Cookie "";' not in block
 
 

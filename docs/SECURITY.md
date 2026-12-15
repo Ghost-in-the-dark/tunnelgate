@@ -695,8 +695,12 @@ assumption).
 1. **A panel RCE can decrypt console keys** - they must be unsealed to be used. Tunnel keys are
    not affected (never stored).
 2. **scrypt parameters** are tuned for a login form, not for offline resistance (§6).
-3. **No MFA.** The design supports adding TOTP in front of `POST /api/auth/login`; not
-   implemented, tracked in README's Known limitations.
+3. **MFA is opt-in and not policy-enforced.** Accounts can enrol TOTP, passkeys and recovery
+   codes (§6); a password login for an account with a factor enrolled returns a challenge instead
+   of a session, and passkey-only sign-in is available without a password. There is no admin switch
+   to require MFA for a role, so an account that never enrols a factor still has a password-only
+   sign-in. WebAuthn depends on the browser (secure context required) and on
+   `TUNNELGATE_PUBLIC_URL` naming the public origin.
 4. **Per-router ACL is grant-based, not group-based.** `admin` and `operator` reach every
    router; a `viewer` reaches only the routers an admin has granted them (`router_grants`,
    `GET/PUT /api/v1/users/{user_id}/routers`). Groups remain labels, not authorisation

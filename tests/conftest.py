@@ -108,6 +108,7 @@ def _reset_runtime_state() -> None:
     for mod_name, attrs in (
         ("app.api.auth", ("LOGIN_LIMITER", "_LIMITER")),
         ("app.api.bootstrap", ("EXCHANGE_LIMITER",)),
+        ("app.api.mfa", ("MFA_LIMITER",)),
         ("app.services.console", ("TICKETS", "SESSIONS")),
         ("app.services.launch", ("TICKETS",)),
     ):

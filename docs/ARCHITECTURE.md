@@ -486,6 +486,10 @@ key first, then frees the port.
 erDiagram
     User ||--o{ PanelSession : "has"
     User ||--o{ AuditLog : "acts"
+    User ||--o| UserTotp : "may enrol"
+    User ||--o{ WebAuthnCredential : "registers"
+    User ||--o{ RecoveryCode : "holds"
+    User ||--o{ MfaChallenge : "challenges"
     Router ||--o{ BootstrapToken : "issued"
     Router ||--o| RouterRuntime : "observed"
     Router ||--o{ ConsoleSession : "shells"
@@ -527,6 +531,36 @@ erDiagram
         string actor_username
         string router_id
         string ip
+    }
+    UserTotp {
+        int user_id PK
+        string secret_encrypted
+        bool enabled
+        int last_used_step
+    }
+    WebAuthnCredential {
+        int id PK
+        int user_id FK
+        string credential_id UK
+        string public_key
+        int sign_count
+        string name
+    }
+    RecoveryCode {
+        int id PK
+        int user_id FK
+        string code_hash
+        datetime used_at
+    }
+    MfaChallenge {
+        int id PK
+        string token_hash UK
+        int user_id FK
+        string purpose
+        string method
+        string challenge
+        datetime expires_at
+        int attempts
     }
 ```
 

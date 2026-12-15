@@ -101,6 +101,101 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
 
 
+# ------------------------------------------------------------------ MFA / passkeys
+class MfaRequiredOut(BaseModel):
+    """Returned instead of a Session when the account has a second factor enabled.
+
+    No session cookie is set on this response: the sign-in only completes after a
+    second-factor endpoint answers with a Session.
+    """
+
+    mfa_required: bool = True
+    challenge_token: str
+    methods: list[str]
+    expires_at: str | None = None
+
+
+class MfaVerifyIn(BaseModel):
+    challenge_token: str = Field(min_length=1, max_length=512)
+    code: str = Field(min_length=1, max_length=64)
+
+
+class PasskeyCredentialIn(BaseModel):
+    """The browser's PublicKeyCredential serialised to JSON (fields vary by ceremony)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str | None = None
+    rawId: str | None = None
+    type: str | None = None
+    response: dict | None = None
+
+
+class PasskeyChallengeIn(BaseModel):
+    challenge_token: str = Field(min_length=1, max_length=512)
+
+
+class PasskeyVerifyIn(PasskeyChallengeIn):
+    credential: PasskeyCredentialIn
+
+
+class PasskeyLoginOptionsIn(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+
+
+class PasskeyLoginVerifyIn(BaseModel):
+    challenge_token: str = Field(min_length=1, max_length=512)
+    credential: PasskeyCredentialIn
+
+
+class PasskeyRegistrationVerifyIn(PasskeyChallengeIn):
+    credential: PasskeyCredentialIn
+    name: str = Field(default="Passkey", max_length=64)
+
+
+class PasswordConfirmIn(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+class TotpEnableIn(BaseModel):
+    code: str = Field(min_length=1, max_length=16)
+
+
+class ChallengeOut(BaseModel):
+    challenge_token: str
+    options: dict
+
+
+class TotpSetupOut(BaseModel):
+    secret: str
+    otpauth_uri: str
+    qr_svg: str
+
+
+class TotpEnableOut(BaseModel):
+    enabled: bool
+    recovery_codes: list[str]
+
+
+class RecoveryCodesOut(BaseModel):
+    recovery_codes: list[str]
+
+
+class WebAuthnCredentialOut(ORMModel):
+    id: int
+    name: str
+    created_at: datetime | None = None
+    last_used_at: datetime | None = None
+    transports: list[str] | None = None
+
+
+class MfaStatusOut(BaseModel):
+    enabled: bool
+    totp_enabled: bool
+    passkeys: list[WebAuthnCredentialOut]
+    recovery_codes_remaining: int
+
+
 # ------------------------------------------------------------------ routers
 class RouterCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)

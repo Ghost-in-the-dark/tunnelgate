@@ -22,7 +22,14 @@ from ..config import get_settings, utcnow
 from ..deps import CsrfGuard, CurrentSession, CurrentUser, DbSession, SettingsDep, client_ip
 from ..errors import ApiError
 from ..models import PanelSession, User
-from ..schemas import ChangePasswordRequest, LoginRequest, SessionOut, UserOut, iso
+from ..schemas import (
+    ChangePasswordRequest,
+    LoginRequest,
+    MfaRequiredOut,
+    SessionOut,
+    UserOut,
+    iso,
+)
 from ..security import (
     RateLimiter,
     hash_password,
@@ -31,6 +38,7 @@ from ..security import (
     password_problem,
     verify_password,
 )
+from ..services import mfa as mfa_service
 from ..services.audit import record as audit_record
 
 log = logging.getLogger(__name__)
@@ -161,14 +169,14 @@ def _create_session(db, user: User, request: Request, settings) -> tuple[str, Pa
     return plaintext, session
 
 
-@router.post("/login", response_model=SessionOut)
+@router.post("/login", response_model=SessionOut | MfaRequiredOut)
 async def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
     db: DbSession,
     settings: SettingsDep,
-) -> SessionOut:
+) -> SessionOut | MfaRequiredOut:
     ip = client_ip(request)
     limiter = _limiter(settings)
     keys = (f"login-ip:{ip}", f"login-user:{ip}:{payload.username.lower()}")
@@ -228,6 +236,28 @@ async def login(
         raise ApiError(401, "invalid_credentials", "Wrong username or password")
 
     limiter.reset(*keys)
+    # Password is correct. An account with a second factor does NOT get a session yet: the
+    # login only completes once a verify endpoint accepts TOTP, a recovery code or a passkey.
+    # No session cookie is written here, so a stolen password alone cannot call the API.
+    methods = mfa_service.mfa_methods(db, user.id)
+    if methods:
+        token, challenge = mfa_service.create_challenge(
+            db, user_id=user.id, username=user.username, purpose="login", method=methods[0]
+        )
+        audit_record(
+            db,
+            "auth.mfa_required",
+            actor=user,
+            ip=ip,
+            user_agent=request.headers.get("user-agent"),
+            detail={"methods": methods},
+        )
+        db.commit()
+        return MfaRequiredOut(
+            challenge_token=token,
+            methods=methods,
+            expires_at=iso(challenge.expires_at),
+        )
     plaintext, session = _create_session(db, user, request, settings)
     user.last_login_at = utcnow()
     audit_record(db, "auth.login", actor=user, ip=ip, user_agent=request.headers.get("user-agent"))

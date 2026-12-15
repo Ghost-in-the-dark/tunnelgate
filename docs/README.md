@@ -162,6 +162,7 @@ delivered by heartbeat and revocable by rotation.
 |---|---|
 | **Roles with per-router grants** | `admin` and `operator` reach every router; a `viewer` reaches only the routers granted to them - enforced identically at the proxy gate, the API, the launch hand-off, the console and the counters. |
 | **CSRF that does not travel in a body** | The token is a cookie plus a header, both compared in constant time against the session row, so no API response hands it to a same-origin reader. |
+| **MFA that includes passwordless sign-in** | Accounts can enrol an authenticator app (TOTP), passkeys (WebAuthn) or both under Settings → Account. With a factor enrolled, the password step returns a challenge instead of a session; recovery codes cover a lost device. The login page also offers sign-in with only a username and a passkey. |
 | **Login throttling and a real audit trail** | Append-only, covering every access and mutation, with the actor, the address and the outcome. |
 | **Forwarded headers only from where you say** | `X-Forwarded-For` is believed only from `TUNNELGATE_TRUSTED_PROXIES` and read from the right, so rate limits and audit addresses cannot be forged by a header. |
 | **Your stack, not ours** | nginx **or** Caddy as the proxy driver, SQLite **or** PostgreSQL, Docker Compose **or** systemd. |
@@ -257,7 +258,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.4.1
+  | sudo sh -s -- --ref v1.5.0
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes
@@ -329,7 +330,10 @@ These are decisions, not gaps - each one is written down with its reasoning.
 1. **A panel RCE can decrypt console keys** (they must be unsealed per handshake). Tunnel keys are
    never stored. Mitigate by keeping the panel minimal and ringing it with a network policy.
 2. **scrypt parameters** (`n=2^14`) are tuned for login latency, not for offline resistance.
-3. **No MFA/TOTP** on panel login (the design allows adding it in front of `/api/auth/login`).
+3. **MFA is opt-in and per account.** TOTP, passkeys and recovery codes can be enrolled in
+   Settings, and passkey-only sign-in is available from the login page. It is not enforced by a
+   policy: an account with nothing enrolled still signs in with a password alone, and there is no
+   admin switch to require MFA for a role. WebAuthn needs a secure context (HTTPS or localhost).
 4. **Per-router access is grant-based, not group-based.** `admin` and `operator` reach every router;
    a `viewer` reaches only the routers an admin grants them
    (`GET/PUT /api/v1/users/{id}/routers`). Groups stay labels. There is no cross-tenant mode: every

@@ -8,6 +8,17 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.4.1] - 2026-12-15
+
+### Fixed
+
+- **`doctor` no longer blames the routes include when `nginx -t` cannot read the TLS key.**
+  `update.sh` runs `doctor` as the panel's service account; `nginx -t` then stops at
+  `ssl_certificate_key` (the private key is 0600 root:root) before printing "syntax is ok",
+  and the routes-include check reported FAIL with an include-placement fix for a correct
+  config. It now reports a WARN naming the unreadable file and sends the operator to root.
+  Observed on the live host while deploying 1.4.0.
+
 ## [1.4.0] - 2026-12-15
 
 Security hardening from the 2026-12-11 penetration test of a live deployment

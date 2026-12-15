@@ -182,7 +182,7 @@ Two fixes, in order of preference:
 The scope of that switch is easy to get wrong: **it changes new install commands and installer
 re-runs only.** It does not re-point or re-configure routers that are already installed - their
 policy is the `tunnelgate.main.tls_verify` UCI option written when each one was installed, and the
-heartbeat's `desired` payload carries the address and nothing else. To apply it to an existing
+heartbeat's `desired` payload carries the heartbeat address and agent update metadata, never the TLS flag. To apply it to an existing
 router, re-run the installer there (or set the option by hand:
 `uci set tunnelgate.main.tls_verify=0 && uci commit tunnelgate && /etc/init.d/tunnelgate restart`).
 Tightening it back works the same way, in reverse: fix the certificate, flip each router to `1`

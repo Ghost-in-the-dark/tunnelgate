@@ -150,6 +150,10 @@ export interface Router {
   mac: string | null
   client_ip: string | null
   client_version: string | null
+  /** Agent version this panel ships. */
+  agent_version?: string | null
+  /** True while the router reports an older agent and will pull the update on its next heartbeat. */
+  agent_update_available?: boolean
   uptime_seconds: number | null
   key_fingerprint: string | null
   has_key: boolean

@@ -441,7 +441,11 @@ function OverviewTab({
       label: 'Agent',
       value: router.client_version ?? '—',
       tone: 'text-text',
-      hint: router.installed ? 'agent installed' : 'awaiting first run',
+      hint: !router.installed
+        ? 'awaiting first run'
+        : router.agent_update_available
+          ? 'updates to ' + (router.agent_version ?? 'latest') + ' on next heartbeat'
+          : 'agent installed',
       icon: 'server' as const,
     },
   ]

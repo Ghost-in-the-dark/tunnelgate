@@ -49,6 +49,7 @@ from ..schemas import (
     StatusOut,
     iso,
 )
+from ..services import agent_bundle
 from ..services import bootstrap as bootstrap_service
 from ..services import console as console_service
 from ..services import keys as keys_service
@@ -177,6 +178,8 @@ def router_out(item: Router, *, token: BootstrapToken | None = None, settings=No
         mac=item.mac,
         client_ip=item.client_ip,
         client_version=item.client_version,
+        agent_version=agent_bundle.shipped_agent_version(),
+        agent_update_available=agent_bundle.needs_update(item.client_version),
         uptime_seconds=item.uptime_seconds,
         key_fingerprint=item.key_fingerprint,
         has_key=item.has_key,

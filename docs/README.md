@@ -258,7 +258,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.6.0
+  | sudo sh -s -- --ref v1.7.0
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes
@@ -364,8 +364,8 @@ These are decisions, not gaps - each one is written down with its reasoning.
     panel operator already has console/root reach. The rpcd session is minted and kept by the
     agent on every heartbeat; if ubus/rpcd is unavailable the gate falls back to the browser's
     own LuCI cookies, so the password prompt returns. `viewer` accounts never get the injected
-    session. Re-run the router installer (or rotate its key) to upgrade an existing agent to a
-    build that reports the session.
+    session. Agents from 1.1 onward self-update from the panel on their next heartbeat; older
+    agents need one installer re-run or key rotation before they join the self-updating fleet.
 
 ---
 

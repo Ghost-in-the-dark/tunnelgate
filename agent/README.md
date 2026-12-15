@@ -8,7 +8,7 @@ POSIX sh (busybox ash / dash) code that runs on the router. Operator-facing docu
     tunnelgate.init     procd service, installed as /etc/init.d/tunnelgate
     lib/json.sh         POSIX awk JSON reader (no jq on OpenWrt)
     lib/ssh-loop.sh     reconnect loop, installed as /usr/bin/ssh-loop
-    lib/heartbeat.sh    heartbeat + console-key delivery + rpcd LuCI session mint, installed as /usr/bin/tunnelgate-heartbeat
+    lib/heartbeat.sh    heartbeat + console-key delivery + rpcd LuCI session mint, installed as /usr/bin/tunnelgate-heartbeat It also self-updates the agent when the panel advertises `desired.agent_update`.
 
 ## install.sh ships the other four
 
@@ -298,3 +298,18 @@ keys in the file survive, and the uninstaller removes only that comment tag.
   `console.allowed_from`; the agent ignores it for that reason.
 * The uninstaller removes only the `tunnelgate-console` line it wrote; other operators'
   keys in `authorized_keys` are untouched.
+
+### Self-update (agent 1.1+)
+
+`agent/install.sh` defines `CLIENT_VERSION` (currently `1.1`); the heartbeat reports it on
+every loop. When the panel ships a newer agent it adds `desired.agent_update` (`version`,
+`url`, `sha256`) to the heartbeat response. The heartbeat then downloads a deterministic
+tar.gz from `POST /api/v1/routers/{id}/agent-update` (same API token, JSON body), checks the
+archive checksum, that every archive member is one of the seven expected names, that
+`VERSION` matches the advertised version, and `sha256sum -c SHA256SUMS`, then atomically
+replaces `json.sh`, `ssh-loop`, `tunnelgate-uninstall`, `tunnelgate.init` and last
+`tunnelgate-heartbeat`, and sets `tunnelgate.main.client_version`. No service restart: the
+running ssh loop keeps its tunnel, and the procd heartbeat loop re-executes the new script on
+its next 60 s tick. Any failure leaves the old agent in place and logs `agent update ...`.
+OpenWrt 18.06 cannot heartbeat (uclient-fetch has no `--post-file`), so it cannot self-update
+either; the agent also requires busybox `tar`, `gzip` and `sha256sum`.

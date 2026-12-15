@@ -7,7 +7,10 @@
 #     does not orphan routers that are already installed;
 #   * consume the console key registration delivered in the response: when the serial in
 #     UCI is behind the serial shipped by the panel, rewrite the tunnelgate-console line in
-#     /etc/dropbear/authorized_keys, bump the stored serial and report console_installed.
+#     /etc/dropbear/authorized_keys, bump the stored serial and report console_installed;
+#   * self-update when the panel advertises a newer agent in desired.agent_update: download a
+#     checksum-verified tar.gz bundle and atomically replace the agent's own scripts, never
+#     restarting the tunnel.
 #
 # TLS: the panel connection is verified unless tls_verify is exactly "0" (a self-signed panel
 # certificate). Only that option adds -k / --no-check-certificate.
@@ -21,7 +24,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.0"
+CLIENT_VERSION="1.1"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -483,6 +486,98 @@ send_heartbeat() {
     post "$heartbeat_url" "$api_token" "$TMP_BODY" "$RESPONSE"
 }
 
+# self_update_agent <version> <url> <sha256>
+# Download the deterministic tar.gz bundle the panel advertises, verify the archive checksum
+# and every per-file checksum, then atomically replace this agent's own scripts. The tunnel is
+# deliberately left alone: /usr/bin/ssh-loop is replaced on disk and picked up on the next
+# reconnect, and the procd heartbeat loop re-executes /usr/bin/tunnelgate-heartbeat every 60 s,
+# so an upgrade never drops a live session. Any failure leaves the old files in place.
+self_update_agent() {
+    _su_version=$1
+    _su_url=$2
+    _su_sha=$3
+    if [ "$_su_version" = "$CLIENT_VERSION" ]; then
+        return 0
+    fi
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        log "agent update $CLIENT_VERSION -> $_su_version skipped: sha256sum is not installed"
+        return 0
+    fi
+    _su_work="$TMP_DIR/agent-update"
+    rm -rf "$_su_work" 2>/dev/null
+    if ! mkdir -p "$_su_work/extract" 2>/dev/null; then
+        log "agent update failed: cannot create $_su_work"
+        return 0
+    fi
+    _su_body="$_su_work/request.json"
+    printf '{"api_token":%s}\n' "$(json_quote "$api_token")" >"$_su_body"
+    _su_code=$(post "$_su_url" "$api_token" "$_su_body" "$_su_work/bundle.tgz")
+    case "$_su_code" in
+    2??) ;;
+    "") log "agent update failed: no HTTP status downloading $_su_url"; return 0 ;;
+    *) log "agent update failed: HTTP $_su_code downloading $_su_url"; return 0 ;;
+    esac
+    _su_actual=$(sha256sum "$_su_work/bundle.tgz" 2>/dev/null | awk '{print $1}')
+    if [ "$_su_actual" != "$_su_sha" ]; then
+        log "agent update failed: bundle checksum mismatch (expected $_su_sha, got $_su_actual)"
+        return 0
+    fi
+    if ! tar -tzf "$_su_work/bundle.tgz" >"$_su_work/entries" 2>/dev/null; then
+        log "agent update failed: bundle is not a readable tar.gz"
+        return 0
+    fi
+    while IFS= read -r _su_entry; do
+        case "$_su_entry" in
+        VERSION | SHA256SUMS | json.sh | ssh-loop | tunnelgate-heartbeat | tunnelgate-uninstall | tunnelgate.init) ;;
+        *) log "agent update failed: unexpected archive member '$_su_entry'"; return 0 ;;
+        esac
+    done <"$_su_work/entries"
+    if ! tar -xzf "$_su_work/bundle.tgz" -C "$_su_work/extract" 2>/dev/null; then
+        log "agent update failed: cannot extract bundle"
+        return 0
+    fi
+    _su_new_version=$(tr -d '\r\n' <"$_su_work/extract/VERSION" 2>/dev/null)
+    if [ "$_su_new_version" != "$_su_version" ]; then
+        log "agent update failed: bundle version '$_su_new_version' != advertised '$_su_version'"
+        return 0
+    fi
+    if ! (cd "$_su_work/extract" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+        log "agent update failed: per-file checksum verification failed"
+        return 0
+    fi
+    _su_loop=${TG_LOOP_BIN:-/usr/bin/ssh-loop}
+    _su_hb=${TG_HB_BIN:-/usr/bin/tunnelgate-heartbeat}
+    _su_uninstall=${TG_UNINSTALL_BIN:-/usr/bin/tunnelgate-uninstall}
+    _su_init=${TG_INITD:-/etc/init.d/tunnelgate}
+    _su_install_one() {
+        _su_src=$1
+        _su_dest=$2
+        _su_tmp="$_su_dest.tg-new.$$"
+        cp "$_su_src" "$_su_tmp" 2>/dev/null || return 1
+        chmod 0755 "$_su_tmp" 2>/dev/null || { rm -f "$_su_tmp"; return 1; }
+        mv "$_su_tmp" "$_su_dest" 2>/dev/null || { rm -f "$_su_tmp"; return 1; }
+        return 0
+    }
+    _su_failed=0
+    _su_install_one "$_su_work/extract/json.sh" "$LIB_DIR/json.sh" || _su_failed=1
+    _su_install_one "$_su_work/extract/ssh-loop" "$_su_loop" || _su_failed=1
+    _su_install_one "$_su_work/extract/tunnelgate-uninstall" "$_su_uninstall" || _su_failed=1
+    _su_install_one "$_su_work/extract/tunnelgate.init" "$_su_init" || _su_failed=1
+    # The heartbeat last: replacing the file does not disturb the script already running, and
+    # the procd loop picks the new bytes up on its next 60 s iteration.
+    _su_install_one "$_su_work/extract/tunnelgate-heartbeat" "$_su_hb" || _su_failed=1
+    if [ "$_su_failed" = "1" ]; then
+        log "agent update $CLIENT_VERSION -> $_su_version incomplete: one or more files could not be replaced"
+        return 0
+    fi
+    if cfg_set client_version "$_su_version"; then
+        log "agent updated $CLIENT_VERSION -> $_su_version (tunnel not restarted)"
+    else
+        log "agent files updated to $_su_version but UCI client_version could not be persisted"
+    fi
+    return 0
+}
+
 heartbeat_url=$(cfg_get heartbeat_url)
 api_token=$(cfg_get api_token)
 console_enabled=$(cfg_get console_enabled)
@@ -555,6 +650,22 @@ if [ -n "$desired_url" ] && [ "$desired_url" != "$heartbeat_url" ]; then
         fi
         ;;
     *) log "ignoring desired heartbeat_url '$desired_url': not an http(s) URL" ;;
+    esac
+fi
+
+# --- agent self-update --------------------------------------------------------------------
+# The panel advertises desired.agent_update while this router runs an older agent. The bundle
+# is fetched with the same API token as this heartbeat; an invalid URL or checksum leaves the
+# installed agent untouched.
+desired_agent_version=$(json_get desired.agent_update.version "$RESPONSE")
+desired_agent_url=$(json_get desired.agent_update.url "$RESPONSE")
+desired_agent_sha=$(json_get desired.agent_update.sha256 "$RESPONSE")
+if [ -n "$desired_agent_version" ] && [ -n "$desired_agent_url" ] && [ -n "$desired_agent_sha" ]; then
+    case "$desired_agent_url" in
+    http://* | https://*)
+        self_update_agent "$desired_agent_version" "$desired_agent_url" "$desired_agent_sha"
+        ;;
+    *) log "ignoring desired agent_update URL '$desired_agent_url': not an http(s) URL" ;;
     esac
 fi
 

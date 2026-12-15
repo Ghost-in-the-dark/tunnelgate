@@ -237,6 +237,7 @@ def create_app(settings: Settings | None = None, *, use_monitor: bool = True) ->
         log.info("cors: allowing credentialed requests from %s", ", ".join(cors_origins))
 
     from .api import (
+        agent_update,
         audit,
         auth,
         bootstrap,
@@ -257,6 +258,7 @@ def create_app(settings: Settings | None = None, *, use_monitor: bool = True) ->
         routers_api,
         bootstrap,
         heartbeat,
+        agent_update,
         console,
         console_ws,
         audit,

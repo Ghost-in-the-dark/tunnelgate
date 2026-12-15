@@ -121,7 +121,7 @@ sequenceDiagram
     API->>API: monitor: ss sees the listener, health check against LuCI
     API->>DB: status=online, RouterRuntime.tunnel_present=true
     R->>API: POST /{id}/heartbeat every 60 s (X-Api-Token)
-    API-->>R: {status, tunnel_present, desired:{heartbeat_url}, console?}
+    API-->>R: {status, tunnel_present, desired:{heartbeat_url, agent_update?}, console?}
     UI->>API: GET /{id}/status (polled every 2 s)
     API-->>UI: phase=done
     UI-->>OP: redirect to /routers/{id}

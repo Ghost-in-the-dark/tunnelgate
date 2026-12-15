@@ -156,6 +156,8 @@ class MockPanel:
         self.token = token
         self.console = console
         self.desired = desired
+        self.bundle: bytes | None = None
+        self.bundle_status = 200
         self.calls: list = []
         self.token_used = False
         self.port = free_port()
@@ -234,6 +236,23 @@ class MockPanel:
                     if panel.desired is not None:
                         out["desired"] = panel.desired
                     self._reply(200, json.dumps(out).encode())
+                    return
+                if self.path.endswith("/agent-update"):
+                    if (
+                        self._token("X-Api-Token", "api_token", parsed)
+                        != panel.response["api_token"]
+                    ):
+                        self._reply(401, b"{}")
+                        return
+                    if panel.bundle is None:
+                        self._reply(404, b"{}")
+                        return
+                    payload = panel.bundle
+                    self.send_response(panel.bundle_status)
+                    self.send_header("Content-Type", "application/gzip")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
                     return
                 self._reply(404, b"{}")
 
@@ -1123,6 +1142,97 @@ def test_heartbeat_adopts_a_moved_panel(installed) -> None:
     panel.desired = {}
     run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert uci_options(config)["heartbeat_url"] == moved
+
+
+def _test_bundle(version: str, files: dict[str, bytes] | None = None) -> bytes:
+    """Build a tar.gz in the same shape app/services/agent_bundle.py produces."""
+    import gzip
+    import hashlib
+    import io
+    import tarfile
+
+    payload = {
+        name: (REPO / "agent" / rel).read_bytes()
+        for name, rel in (
+            ("json.sh", "lib/json.sh"),
+            ("ssh-loop", "lib/ssh-loop.sh"),
+            ("tunnelgate-heartbeat", "lib/heartbeat.sh"),
+            ("tunnelgate-uninstall", "uninstall.sh"),
+            ("tunnelgate.init", "tunnelgate.init"),
+        )
+    }
+    if files:
+        payload.update(files)
+    payload["VERSION"] = (version + "\n").encode()
+    payload["SHA256SUMS"] = "".join(
+        f"{hashlib.sha256(payload[name]).hexdigest()}  {name}\n" for name in sorted(payload)
+    ).encode()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        for name in sorted(payload):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(payload[name])
+            info.mtime = 0
+            info.mode = 0o644 if name in ("VERSION", "SHA256SUMS") else 0o755
+            archive.addfile(info, io.BytesIO(payload[name]))
+    return gzip.compress(buf.getvalue(), mtime=0)
+
+
+@needs_sshd
+@pytest.mark.e2e
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed) -> None:
+    """An advertised agent_update replaces the agent's scripts in place and bumps the version.
+
+    The loop binary and the init script are left running: replacing the files is the whole
+    upgrade, so no service restart - and no tunnel drop - is needed."""
+    import hashlib
+
+    panel = installed["panel"]
+    tmp, env = installed["tmp"], installed["env"]
+    config = tmp / "etc/config/tunnelgate"
+    bundle = _test_bundle("1.2")
+    panel.bundle = bundle
+    panel.desired = {
+        "agent_update": {
+            "version": "1.2",
+            "url": panel.url + "/api/v1/routers/r-test001/agent-update",
+            "sha256": hashlib.sha256(bundle).hexdigest(),
+        }
+    }
+    # A stale copy that the update must overwrite.
+    (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
+    result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert uci_options(config)["client_version"] == "1.2"
+    assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
+    assert "tunnel not restarted" in result.stderr
+    assert any(c["path"].endswith("/agent-update") for c in panel.calls)
+
+
+@needs_sshd
+@pytest.mark.e2e
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
+    panel = installed["panel"]
+    tmp, env = installed["tmp"], installed["env"]
+    config = tmp / "etc/config/tunnelgate"
+    bundle = _test_bundle("1.2")
+    panel.bundle = bundle
+    panel.desired = {
+        "agent_update": {
+            "version": "1.2",
+            "url": panel.url + "/api/v1/routers/r-test001/agent-update",
+            "sha256": "0" * 64,
+        }
+    }
+    stale = tmp / "usr/bin/tunnelgate-uninstall"
+    stale.write_text("#!/bin/sh\necho stale\n")
+    result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "checksum mismatch" in result.stderr
+    assert stale.read_text() == "#!/bin/sh\necho stale\n"
+    assert uci_options(config)["client_version"] == "1.1"
 
 
 # ---------------------------------------------------------------------------------------

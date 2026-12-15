@@ -258,6 +258,10 @@ class RouterOut(BaseModel):
     mac: str | None = None
     client_ip: str | None = None
     client_version: str | None = None
+    # The agent version this panel ships; `agent_update_available` is true while an installed
+    # router reports an older one and will pull it on its next heartbeat.
+    agent_version: str | None = None
+    agent_update_available: bool = False
     uptime_seconds: int | None = None
     key_fingerprint: str | None = None
     has_key: bool = False

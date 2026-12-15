@@ -386,3 +386,26 @@ class MfaChallenge(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     used_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+# ------------------------------------------------------------------- passwordless LuCI
+class RouterLuciSession(Base):
+    """The rpcd/ubus session an agent minted on the router for passwordless LuCI.
+
+    The router agent creates an rpcd session and grants the LuCI ACL groups to it; the
+    panel stores the session id and the gate injects it into the router's LuCI Cookie
+    header, so an admin or operator who passed the panel gate opens LuCI without typing
+    the router's own password. Authentication still rests on the SSH tunnel key: only a
+    router that completed the key exchange can mint and report a session. The single row
+    per router is replaced on every heartbeat that reports a fresh id and removed when the
+    agent reports an empty value or the key is revoked.
+    """
+
+    __tablename__ = "router_luci_sessions"
+
+    router_id: Mapped[str] = mapped_column(
+        ForeignKey("routers.id", ondelete="CASCADE"), primary_key=True
+    )
+    sid: Mapped[str] = mapped_column(String(32))
+    username: Mapped[str] = mapped_column(String(64), default="root")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

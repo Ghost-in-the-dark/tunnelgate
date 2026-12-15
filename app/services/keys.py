@@ -30,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings, bracket_address, get_settings, utcnow
-from ..models import Router
+from ..models import Router, RouterLuciSession
 from ..schemas import ConsoleRegistration
 from ..security import (
     KeyPair,
@@ -319,6 +319,9 @@ def revoke_router_key(db: Session, router: Router) -> None:
     # so a rotate-then-reinstall cycle (rotate sets it, the exchange clears it) stays coherent,
     # while the monitor`s revoked_at IS NULL filter keeps skipped from probing a keyless router.
     router.revoked_at = utcnow()
+    luci_session = db.get(RouterLuciSession, router.id)
+    if luci_session is not None:
+        db.delete(luci_session)
     db.flush()
     write_authorized_keys(db)
     log.info("revoked tunnel key for router %s", router.slug)

@@ -331,6 +331,12 @@ location = /__tg/auth {{
     # never $http_cookie. The panel session is deliberately not forwarded - it is scoped to
     # the panel host and has no business here.
     proxy_set_header {cookie_header} $cookie_{cookie_name};
+    # auth_request does not carry the browser's Cookie header, so the three LuCI session
+    # cookies travel in dedicated headers: the gate echoes them back in X-Tg-Luci-Cookies
+    # when it has no agent-minted session to inject (a viewer, or an older agent).
+    proxy_set_header X-Tg-Sysauth $cookie_sysauth;
+    proxy_set_header X-Tg-Sysauth-Http $cookie_sysauth_http;
+    proxy_set_header X-Tg-Sysauth-Https $cookie_sysauth_https;
     proxy_connect_timeout 5s;
     proxy_read_timeout 10s;
     proxy_send_timeout 10s;
@@ -444,6 +450,7 @@ def render_nginx(routes: list[RouteSpec], settings) -> str:
                 "",
                 "    location / {",
                 "        auth_request /__tg/auth;",
+                "        auth_request_set $tg_luci_cookie $upstream_http_x_tg_luci_cookies;",
                 "        error_page 401 = @tg_login;",
                 "",
                 f"        proxy_pass http://{spec.bind_address}:{spec.port};",
@@ -470,7 +477,10 @@ def render_nginx(routes: list[RouteSpec], settings) -> str:
                 '        # got 403 on every page and the UI sat on "Loading view..." forever.',
                 "        # A cookie the browser did not send expands to an empty value, which",
                 "        # LuCI reads as no session - exactly the old behaviour for strangers.",
-                '        proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";',
+                "        # The gate answers with X-Tg-Luci-Cookies: either the agent-minted rpcd",
+                "        # session (admin/operator on a passwordless router) or the browser's own",
+                "        # LuCI session cookies, never tg_session.",
+                "        proxy_set_header Cookie $tg_luci_cookie;",
                 "",
                 "        # LuCI uses websockets for ubus notifications; the tunnel is plain HTTP.",
                 "        proxy_set_header Upgrade    $http_upgrade;",
@@ -732,6 +742,11 @@ def _path_auth_locations(settings, indent: str) -> list[str]:
         inner + "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
         inner + "proxy_set_header X-Forwarded-Proto $scheme;",
         inner + "proxy_set_header " + cookie_header + " $cookie_" + cookie_name + ";",
+        inner + "# auth_request does not carry Cookie; forward the three LuCI session cookies",
+        inner + "# so the gate can echo them when it has no agent-minted session to inject.",
+        inner + "proxy_set_header X-Tg-Sysauth $cookie_sysauth;",
+        inner + "proxy_set_header X-Tg-Sysauth-Http $cookie_sysauth_http;",
+        inner + "proxy_set_header X-Tg-Sysauth-Https $cookie_sysauth_https;",
         inner + "proxy_connect_timeout 5s;",
         inner + "proxy_read_timeout 10s;",
         inner + "proxy_send_timeout 10s;",
@@ -807,6 +822,7 @@ def _path_router_locations(
                 "",
                 indent + "location " + prefix + "/ {",
                 inner + "auth_request /__tg/auth;",
+                inner + "auth_request_set $tg_luci_cookie $upstream_http_x_tg_luci_cookies;",
                 inner + "error_page 401 = @tg_login;",
                 "",
                 inner + "set $tg_router '" + spec.router_id + "';",
@@ -839,7 +855,9 @@ def _path_router_locations(
                 inner + "# line used to do) answered 403 to a freshly logged-in browser and",
                 inner + '# left the page on "Loading view..." forever. A cookie the',
                 inner + "# browser did not send expands to an empty value = no session.",
-                inner + '    proxy_set_header Cookie "' + LUCI_COOKIE_HEADER + '";',
+                inner + "# The gate answers with X-Tg-Luci-Cookies: the agent-minted rpcd",
+                inner + "# session for admin/operator, or the browser's own LuCI cookies.",
+                inner + "proxy_set_header Cookie $tg_luci_cookie;",
                 "",
                 inner + "proxy_set_header Upgrade    $http_upgrade;",
                 inner + "proxy_set_header Connection " + upgrade_var + ";",
@@ -1203,7 +1221,21 @@ def render_caddy_route(spec: RouteSpec, settings) -> dict[str, Any]:
                                     {
                                         "match": {"status_code": [2]},
                                         "routes": [
-                                            {"handle": [{"handler": "vars"}]},
+                                            {
+                                                "handle": [
+                                                    {
+                                                        "handler": "vars",
+                                                        # The gate answers with the full LuCI
+                                                        # Cookie header (agent-minted rpcd
+                                                        # session for admin/operator, otherwise
+                                                        # the browser's own LuCI cookies).
+                                                        "tg_luci_cookie": (
+                                                            "{http.reverse_proxy.header."
+                                                            "X-Tg-Luci-Cookies}"
+                                                        ),
+                                                    }
+                                                ]
+                                            },
                                             {
                                                 "handle": [
                                                     {
@@ -1263,7 +1295,9 @@ def render_caddy_route(spec: RouteSpec, settings) -> dict[str, Any]:
                                             # needs to send it back. The panel's tg_session is
                                             # still withheld - that is the cookie worth stealing
                                             # when TUNNELGATE_COOKIE_DOMAIN is set.
-                                            "Cookie": [_caddy_luci_cookie_header()],
+                                            # The gate returns the exact header to send:
+                                            # X-Tg-Luci-Cookies.
+                                            "Cookie": ["{http.vars.tg_luci_cookie}"],
                                         },
                                     }
                                 },

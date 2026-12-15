@@ -82,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/s
 
 # upgrade an existing panel (backs up, stages, verifies, rolls back on failure)
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.5.1
+  | sudo sh -s -- --ref v1.6.0
 
 # docker
 docker compose up -d
@@ -95,7 +95,7 @@ docker compose up -d
 ## Documentation
 
 The full guided tour - screenshots of every screen, the feature tables, the install walkthrough,
-the repository layout and the twelve known limitations - is
+the repository layout and the thirteen known limitations - is
 **[docs/README.md](docs/README.md)**.
 
 [docs/INDEX.md](docs/INDEX.md) is the map: a routed path for operators, integrators and

@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.5.1/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.5.1
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.6.0/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.6.0
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -742,12 +742,20 @@ keeps working once that cookie exists, and falls back through `/login` when it d
 
 Two consequences for an install:
 
-* **The generated vhost must be current.** `/__tg/enter` and the `X-Tg-Luci-Cookie` header on
-  the auth subrequest are part of `routes.conf` / `routes.auth.conf`. After upgrading, run
+* **The generated vhost must be current.** `/__tg/enter`, the `X-Tg-Luci-Cookie` header on
+  the auth subrequest and the `auth_request_set $tg_luci_cookie
+  $upstream_http_x_tg_luci_cookies;` / `proxy_set_header Cookie $tg_luci_cookie;` pair are part
+  of `routes.conf` / `routes.auth.conf`. After upgrading, run
   `python -m app.cli render-proxy` (or restart the panel, which re-renders on startup) and
   reload nginx. `python -m app.cli doctor` fails with `launch config` if the files on disk
   predate the hand-off - that is the symptom to look for if "Open LuCI" starts bouncing through
-  `/login` again.
+  `/login` again. The newer `luci auto-login` check warns when the pair is missing: routers
+  whose agent reported an rpcd LuCI session would still ask for a LuCI password.
+* **Passwordless LuCI needs the current router agent.** The router agent mints an rpcd/ubus
+  session and reports its id on every heartbeat; `admin`/`operator` are then signed in to
+  LuCI automatically (see `docs/INSTALL_ROUTER.md`, "Give an existing router the passwordless
+  LuCI agent"). A panel upgrade alone does not update routers that are already installed -
+  re-run the installer for a router (or rotate its key and re-run it) to get the new agent.
 * **Nothing needs `TUNNELGATE_COOKIE_DOMAIN`.** If a router login appears to work only with the
   domain cookie set, the config is stale, not the setting wrong.
 
@@ -1209,7 +1217,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.5.1
+  | sudo sh -s -- --ref v1.6.0
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1246,7 +1254,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.5.1
+git fetch --tags && git checkout v1.6.0
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

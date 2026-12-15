@@ -368,6 +368,9 @@ class HeartbeatIn(BaseModel):
     # handed out; this is what flips a console from "not_installed" to "ready".
     console_serial: int | None = None
     console_installed: bool | None = None
+    # The agent-minted rpcd/ubus LuCI session id (32 lowercase hex), or an empty string to
+    # withdraw a stale one. Absent means "no change" so an old agent keeps working.
+    luci_session: str | None = None
 
 
 class ConsoleRegistration(BaseModel):

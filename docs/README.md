@@ -258,7 +258,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.5.1
+  | sudo sh -s -- --ref v1.6.0
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes
@@ -320,7 +320,11 @@ These are decisions, not gaps - each one is written down with its reasoning.
 - **TLS, DNS and a wildcard certificate are prerequisites** for subdomain mode (`path` mode needs
   one ordinary certificate, not a wildcard), and TLS is not built in; the panel assumes it is
   reached over HTTPS and sets `Secure` cookies accordingly.
-- **LuCI keeps its own users**; TunnelGate does not manage them.
+- **LuCI keeps its own users on the router**, but you do not have to type their passwords.
+  The router agent mints an rpcd/ubus session and reports its id on every heartbeat; for
+  `admin` and `operator` the panel injects that session as LuCI's cookie, so opening a router
+  goes straight to its LuCI without a LuCI login. `viewer` accounts and routers whose agent has
+  not reported a session keep the normal LuCI password prompt.
 - **The trust boundary is a setting, not a guess.** Behind a proxy, forwarded headers are believed
   only from `TUNNELGATE_TRUSTED_PROXIES` (default `127.0.0.1,::1`); `TUNNELGATE_FORWARDED_ALLOW_HOPS`
   says how many proxies of your own are in the path. Leave both alone for a direct-to-nginx setup.
@@ -354,6 +358,14 @@ These are decisions, not gaps - each one is written down with its reasoning.
 11. **No built-in metrics endpoint** (Prometheus); `/api/v1/stats` is what exists.
 12. **The wizard's connection check is polling, not WebSocket** - simpler, and 2 s latency is
     invisible next to a firmware install.
+13. **Passwordless LuCI signs in as LuCI's `root` administrator.** When a router agent reports
+    an rpcd session, `admin` and `operator` accounts opening that router get its full LuCI admin
+    ACLs without entering the router's LuCI password - the panel gate is the only login, and a
+    panel operator already has console/root reach. The rpcd session is minted and kept by the
+    agent on every heartbeat; if ubus/rpcd is unavailable the gate falls back to the browser's
+    own LuCI cookies, so the password prompt returns. `viewer` accounts never get the injected
+    session. Re-run the router installer (or rotate its key) to upgrade an existing agent to a
+    build that reports the session.
 
 ---
 

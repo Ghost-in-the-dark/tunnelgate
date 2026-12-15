@@ -1717,20 +1717,24 @@ def heartbeat_tree(tmp_path: Path):
     return runtime
 
 
-def _heartbeat_config(tmp: Path, url: str, token: str = "tok_test") -> Path:
+def _heartbeat_config(
+    tmp: Path,
+    url: str,
+    token: str = "tok_test",
+    luci_sid: str | None = None,
+    console_enabled: str = "0",
+) -> Path:
     config = tmp / "etc/config/tunnelgate"
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(
-        "\n".join(
-            [
-                "config tunnelgate 'main'",
-                f"\toption heartbeat_url '{url}'",
-                f"\toption api_token '{token}'",
-                "\toption console_enabled '0'",
-            ]
-        )
-        + "\n"
-    )
+    lines = [
+        "config tunnelgate 'main'",
+        f"\toption heartbeat_url '{url}'",
+        f"\toption api_token '{token}'",
+        f"\toption console_enabled '{console_enabled}'",
+    ]
+    if luci_sid is not None:
+        lines.append(f"\toption luci_sid '{luci_sid}'")
+    config.write_text("\n".join(lines) + "\n")
     config.chmod(0o600)
     return config
 
@@ -1802,6 +1806,318 @@ def test_a_signal_mid_heartbeat_leaves_no_directory(tmp_path: Path) -> None:
 
     assert proc.returncode == 143, f"SIGTERM must exit 143, got {proc.returncode}: {out}"
     assert sorted(p.name for p in runtime.iterdir()) == [], "the private directory must be gone"
+
+
+# --- passwordless LuCI access: the rpcd session the panel reuses as a cookie -----------------
+
+
+class _LuciPanel:
+    """A heartbeat endpoint that records each body and answers 200."""
+
+    def __init__(self, console_first: bool = False) -> None:
+        self.calls: list = []
+        self.port = free_port()
+        panel = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else b""
+                try:
+                    parsed = json.loads(body) if body else None
+                except ValueError:
+                    parsed = None
+                panel.calls.append(parsed)
+                payload = {"ok": True, "status": "active"}
+                if console_first and len(panel.calls) == 1:
+                    payload = {
+                        "ok": True,
+                        "console": {
+                            "serial": 1,
+                            "user": "root",
+                            "public_key": (
+                                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIConsolePanelKey tg"
+                            ),
+                        },
+                    }
+                out = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/api/v1/routers/r-test001/heartbeat"
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+_FAKE_UBUS = r"""#!/bin/sh
+# Stand-in for ubus(1): records argv, and keeps just enough session state for the heartbeat.
+log="$TG_FAKE_UBUS_LOG"
+state="$TG_FAKE_UBUS_STATE"
+printf '%s\n' "$*" >> "$log"
+[ "$1" = "-t" ] && shift 2
+[ "$1" = "call" ] && shift
+obj=$1; method=$2; arg=$3
+case "$obj.$method" in
+session.create)
+    if [ "${TG_FAKE_UBUS_FAIL:-0}" = "1" ]; then
+        echo 'Failed to connect to ubus' >&2
+        exit 255
+    fi
+    n=$(cat "$state.counter" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%s' "$n" > "$state.counter"
+    sid=$(printf 's%031x' "$n" | sed 's/^s/0/')
+    printf '{\n\t"ubus_rpc_session": "%s",\n\t"timeout": 0\n}\n' "$sid"
+    ;;
+session.set)
+    sid=$(printf '%s' "$arg" | sed -n 's/.*"ubus_rpc_session":"\([0-9a-f]*\)".*/\1/p')
+    tok=$(printf '%s' "$arg" | sed -n 's/.*"token":"\([0-9a-f]*\)".*/\1/p')
+    grep -v "^$sid " "$state" 2>/dev/null > "$state.tmp" || true
+    printf '%s %s\n' "$sid" "$tok" >> "$state.tmp"
+    mv "$state.tmp" "$state"
+    printf '{"values":{"token":"%s","username":"root"}}\n' "$tok"
+    ;;
+session.get)
+    sid=$(printf '%s' "$arg" | sed -n 's/.*"ubus_rpc_session":"\([0-9a-f]*\)".*/\1/p')
+    tok=$(awk -v s="$sid" '$1 == s {print $2}' "$state" 2>/dev/null | head -n 1)
+    if [ -z "$tok" ]; then
+        echo "Command failed: ubus call session get (Not found)" >&2
+        exit 252
+    fi
+    printf '{\n\t"values": {\n\t\t"token": "%s",\n\t\t"username": "root"\n\t}\n}\n' "$tok"
+    ;;
+session.grant)
+    echo '{}'
+    ;;
+*)
+    echo 'Command failed: Not found' >&2
+    exit 4
+    ;;
+esac
+"""
+
+
+def _luci_acl_dir(tmp_path: Path) -> Path:
+    """rpcd ACL definitions with nested keys and a bad group name the parser must not pick up."""
+    acl = tmp_path / "rpcd-acl"
+    acl.mkdir()
+    (acl / "luci-base.json").write_text(
+        json.dumps(
+            {
+                "luci-base": {
+                    "description": "Core LuCI",
+                    "read": {"ubus": {"session": ["access"]}},
+                    "write": {"file": {"/etc/config/luci": ["write"]}},
+                },
+                "not a group": {"description": "malformed name, skipped"},
+            }
+        )
+        + "\n"
+    )
+    (acl / "luci-app-firewall.json").write_text(
+        json.dumps(
+            {
+                "luci-app-firewall": {
+                    "description": "Firewall",
+                    "read": {"uci": ["firewall"]},
+                    "write": {"uci": ["firewall"]},
+                },
+                "luci-mod-status": {
+                    "description": "Status",
+                    "read": {"ubus": {"system": ["info"]}},
+                },
+            }
+        )
+        + "\n"
+    )
+    return acl
+
+
+def _luci_fake_ubus(tmp_path: Path, state_text: str = "") -> tuple:
+    bindir = tmp_path / "fake-ubus"
+    bindir.mkdir()
+    ubus = bindir / "ubus"
+    ubus.write_text(_FAKE_UBUS)
+    ubus.chmod(0o755)
+    log = tmp_path / "ubus.log"
+    state = tmp_path / "ubus.state"
+    state.write_text(state_text)
+    env = {
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "TG_FAKE_UBUS_LOG": str(log),
+        "TG_FAKE_UBUS_STATE": str(state),
+    }
+    return env, log, state
+
+
+def _run_luci_heartbeat(
+    tmp_path: Path, panel: _LuciPanel, acl: Path, ubus_env: dict | None
+) -> tuple:
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(exist_ok=True)
+    config = tmp_path / "etc/config/tunnelgate"
+    env = agent_env(
+        tmp_path,
+        TMPDIR=str(runtime),
+        TG_CONFIG=str(config),
+        TG_RPCD_ACL_DIR=str(acl),
+        TG_LIB_DIR=str(AGENT / "lib"),
+    )
+    env.pop("TG_TLS_VERIFY", None)
+    env["PATH"] = os.environ["PATH"] if ubus_env is None else ubus_env["PATH"]
+    if ubus_env is not None:
+        env["TG_FAKE_UBUS_LOG"] = ubus_env["TG_FAKE_UBUS_LOG"]
+        env["TG_FAKE_UBUS_STATE"] = ubus_env["TG_FAKE_UBUS_STATE"]
+    if ubus_env is not None and ubus_env.get("TG_FAKE_UBUS_FAIL"):
+        env["TG_FAKE_UBUS_FAIL"] = ubus_env["TG_FAKE_UBUS_FAIL"]
+    result = run([DASH, str(HEARTBEAT)], env=env)
+    return result, config, env
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_heartbeat_mints_a_luci_session_and_reports_it(tmp_path: Path) -> None:
+    """Fresh router: mint one rpcd session, grant LuCI's scopes, persist and report the sid."""
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, log, _state = _luci_fake_ubus(tmp_path)
+    with _LuciPanel() as panel:
+        _heartbeat_config(tmp_path, panel.url)
+        result, config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    assert len(panel.calls) == 1, panel.calls
+    body = panel.calls[0]
+    sid = body.get("luci_session")
+    assert sid is not None and re.fullmatch(r"[0-9a-f]{32}", sid), body
+    assert uci_options(config)["luci_sid"] == sid
+
+    calls = log.read_text().splitlines()
+    assert any('session create {"timeout":0}' in c for c in calls), calls
+    assert any(
+        "session set" in c and '"username":"root"' in c and '"token":' in c for c in calls
+    ), calls
+    for scope in ("ubus", "uci", "file"):
+        assert any(f'"scope":"{scope}"' in c and '["*","*"]' in c for c in calls), calls
+    grant = next(c for c in calls if '"scope":"access-group"' in c)
+    for group in ("luci-base", "luci-app-firewall", "luci-mod-status"):
+        assert f'["{group}","read"]' in grant and f'["{group}","write"]' in grant, grant
+    assert "not a group" not in grant
+    assert '"description"' not in grant
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_heartbeat_reuses_a_live_luci_session(tmp_path: Path) -> None:
+    """The stored sid is still alive in rpcd: report it again and do not mint another."""
+    sid = "11111111111111111111111111111111"
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, log, _state = _luci_fake_ubus(tmp_path, f"{sid} {'a' * 32}\n")
+    with _LuciPanel() as panel:
+        config = _heartbeat_config(tmp_path, panel.url, luci_sid=sid)
+        result, config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert panel.calls[0].get("luci_session") == sid
+    assert uci_options(config)["luci_sid"] == sid
+    calls = log.read_text().splitlines()
+    assert any("session get" in c for c in calls), calls
+    assert not any("session create" in c for c in calls), calls
+    assert not any("session grant" in c for c in calls), calls
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_heartbeat_remints_a_dead_luci_session(tmp_path: Path) -> None:
+    """After an rpcd restart the stored sid is gone; the next heartbeat replaces it."""
+    old = "22222222222222222222222222222222"
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, log, _state = _luci_fake_ubus(tmp_path, "")
+    with _LuciPanel() as panel:
+        config = _heartbeat_config(tmp_path, panel.url, luci_sid=old)
+        result, config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    new = panel.calls[0].get("luci_session")
+    assert new is not None and re.fullmatch(r"[0-9a-f]{32}", new), panel.calls
+    assert new != old
+    assert uci_options(config)["luci_sid"] == new
+    calls = log.read_text().splitlines()
+    assert any(old in c and "session get" in c for c in calls), calls
+    assert any("session create" in c for c in calls), calls
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_a_failed_luci_session_clears_a_stale_one_but_still_heartbeats(tmp_path: Path) -> None:
+    """rpcd is down but a sid was stored: clear it, send "" so the panel falls back."""
+    old = "33333333333333333333333333333333"
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, _log, _state = _luci_fake_ubus(tmp_path, "")
+    ubus_env["TG_FAKE_UBUS_FAIL"] = "1"
+    with _LuciPanel() as panel:
+        config = _heartbeat_config(tmp_path, panel.url, luci_sid=old)
+        result, config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert panel.calls, "the heartbeat must still reach the panel when rpcd is down"
+    assert "luci_session" in panel.calls[0], panel.calls
+    assert panel.calls[0]["luci_session"] == ""
+    assert uci_options(config).get("luci_sid", "") == ""
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_a_router_without_ubus_still_heartbeats(tmp_path: Path) -> None:
+    """No rpcd/LuCI and no stored session: report liveness without a luci_session field."""
+    acl = _luci_acl_dir(tmp_path)
+    with _LuciPanel() as panel:
+        config = _heartbeat_config(tmp_path, panel.url)
+        result, config, _env = _run_luci_heartbeat(tmp_path, panel, acl, None)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(panel.calls) == 1, panel.calls
+    assert "luci_session" not in panel.calls[0], panel.calls
+    assert "luci_sid" not in uci_options(config), uci_options(config)
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_no_ubus_clears_a_stored_luci_session(tmp_path: Path) -> None:
+    """A router with a stored sid whose ubus vanished must tell the panel to forget it."""
+    old = "44444444444444444444444444444444"
+    acl = _luci_acl_dir(tmp_path)
+    with _LuciPanel() as panel:
+        config = _heartbeat_config(tmp_path, panel.url, luci_sid=old)
+        result, config, _env = _run_luci_heartbeat(tmp_path, panel, acl, None)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert panel.calls[0].get("luci_session") == ""
+    assert uci_options(config).get("luci_sid", "") == ""
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_second_heartbeat_also_carries_the_luci_session(tmp_path: Path) -> None:
+    """The console_installed confirmation is a second POST and must carry the sid too."""
+    sid = "55555555555555555555555555555555"
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, _log, _state = _luci_fake_ubus(tmp_path, f"{sid} {'b' * 32}\n")
+    keys = tmp_path / "dropbear/authorized_keys"
+    with _LuciPanel(console_first=True) as panel:
+        _heartbeat_config(tmp_path, panel.url, console_enabled="1", luci_sid=sid)
+        result, _config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(panel.calls) == 2, panel.calls
+    for body in panel.calls:
+        assert body.get("luci_session") == sid, panel.calls
+    assert keys.read_text().count("tunnelgate-console") == 1
 
 
 # --- item 1: no credential in argv (it is readable by every local user) --------------------

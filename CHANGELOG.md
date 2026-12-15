@@ -8,6 +8,42 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.6.0] - 2026-12-15
+
+### Added
+
+- **Passwordless LuCI access, with the SSH tunnel key as the trust anchor.** Routers no longer
+  have to share or type their own LuCI passwords. The router agent mints an rpcd/ubus session
+  locally (`session create {"timeout":0}`, a random `token`, `username=root`, grants for the
+  `ubus`, `uci` and `file` scopes plus every top-level group from
+  `/usr/share/rpcd/acl.d/*.json`), stores its id in UCI as `tunnelgate.main.luci_sid`, reuses
+  it while `session get` still returns its token (re-mints after an rpcd restart or reboot) and
+  reports it in the heartbeat body as `luci_session` (32 lowercase hex). The panel stores it
+  in a new `router_luci_sessions` table; revoking or rotating the router's tunnel key deletes
+  the row, as does an empty `luci_session`.
+- The gate's `GET /__tg/auth` response now carries `X-Tg-Luci-Cookies`, the complete
+  `Cookie` header to send to the router's LuCI. For `admin` and `operator` on a router with a
+  stored rpcd session it injects `sysauth=<sid>; sysauth_http=<sid>; sysauth_https=<sid>`, so
+  opening LuCI goes straight in without a LuCI password. Otherwise - `viewer` accounts, a
+  router without a reported session, or a failed rpcd mint - it rebuilds the header from the
+  browser's own `sysauth*` cookies (cookie-safe values only), so the normal LuCI login still
+  works. `tg_session` never reaches the router.
+- The nginx renderer (subdomain and path modes, plus the reference template) captures the header
+  with `auth_request_set $tg_luci_cookie $upstream_http_x_tg_luci_cookies;` and sends
+  `proxy_set_header Cookie $tg_luci_cookie;`; the Caddy renderer uses a `vars` handler in the
+  auth 2xx branch and `{http.vars.tg_luci_cookie}`. `doctor` gained a `luci auto-login` check
+  that warns when older generated routes lack the capture.
+- Heartbeat docs, API docs, architecture diagrams/data model, security model, router install
+  guide, agent README and the CLI table list now cover the rpcd session; the README lists
+  passwordless LuCI as a known limitation (full LuCI admin is granted to admin/operator).
+
+### Changed
+
+- **Existing routers need a reinstall (or key rotation) to use passwordless LuCI.** The agent is
+  embedded in the panel and served by `agent/install.sh`; a panel upgrade alone does not update
+  a router already installed. Re-run the install command for the router after upgrading.
+- Version 1.6.0.
+
 ## [1.5.1] - 2026-12-15
 
 ### Fixed

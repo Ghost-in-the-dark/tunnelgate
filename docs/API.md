@@ -480,7 +480,17 @@ addresses could otherwise keep pulling the same token for its whole TTL. Hitting
 ### `POST /api/v1/routers/{id}/heartbeat`
 
 Header: `X-Api-Token`. Body: `HeartbeatIn` (hostname, model, openwrt_version, uptime_seconds,
-mac, tunnel_pid, client_version, console_serial, console_installed).
+mac, tunnel_pid, client_version, console_serial, console_installed, luci_session).
+
+`luci_session` is optional and is how a router offers TunnelGate passwordless LuCI access: an
+agent-minted rpcd/ubus session id, 32 lowercase hex characters. The router creates it locally
+with `ubus call session create {"timeout":0}`, sets `token` and `username` in its values,
+grants the `ubus`/`uci`/`file` scopes and every top-level group from
+`/usr/share/rpcd/acl.d/*.json`, and repeats the id on every heartbeat. The panel stores it in
+`router_luci_sessions`; clearing the field with an empty string (`""`) or revoking/rotating the
+router's key deletes the stored row and the gate falls back to the browser's own LuCI cookies.
+An absent field leaves the stored session alone; a malformed value is ignored and logged. The
+id is never echoed in the response.
 
 → `200` `HeartbeatOut`
 
@@ -937,7 +947,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
- "version": "1.5.1",
+ "version": "1.6.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},
@@ -1046,9 +1056,21 @@ Accepts **either** credential:
    direct request to the panel.
 
 ```
-200  + X-Tg-User, X-Tg-Role, X-Tg-Router   -> nginx proxies the request
+200  + X-Tg-User, X-Tg-Role, X-Tg-Router, X-Tg-Luci-Cookies   -> nginx proxies the request
 401  {"error": {"code": "not_authenticated"}} -> nginx redirects to the panel login
 ```
+
+`X-Tg-Luci-Cookies` is the complete `Cookie` header to send to the router's LuCI; the rendered
+nginx location captures it with `auth_request_set $tg_luci_cookie
+$upstream_http_x_tg_luci_cookies;` and then sends `proxy_set_header Cookie
+$tg_luci_cookie;` (Caddy uses the equivalent `vars` handler). When the router has reported a
+stored rpcd session and the caller is `admin` or `operator`, the header is
+`sysauth=<sid>; sysauth_http=<sid>; sysauth_https=<sid>`, so the browser is signed in to LuCI
+without a LuCI password. Otherwise - `viewer`, a router that has not reported a session, or a
+failed rpcd mint - it rebuilds the header from the browser's own `sysauth`, `sysauth_http`
+and `sysauth_https` cookies (only cookie-safe characters pass through; anything else is
+dropped), so the operator can still log in to LuCI directly. The header never carries
+`tg_session` and is a subrequest-only response header - the browser never sees it.
 
 It fails closed: an unknown router, a disabled account, a forged signature, a cookie for a
 different router, and a **router the caller was not granted** all produce the same `401`.

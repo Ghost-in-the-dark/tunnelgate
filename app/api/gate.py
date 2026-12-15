@@ -25,14 +25,15 @@ exists but was not granted to this caller gets that same plain 401, for the same
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from ..deps import DbSession, OptionalSession, SettingsDep, client_ip
-from ..models import Router, User
-from ..services.access import can_access_router
+from ..models import Router, RouterLuciSession, User
+from ..services.access import FULL_ACCESS_ROLES, can_access_router
 from ..services.audit import record as audit_record
 from ..services.launch import router_cookie_names, verify_router_cookie
 
@@ -45,6 +46,51 @@ router = APIRouter(prefix="/__tg", tags=["internal"])
 LUCI_AUDIT_WINDOW_SECONDS = 60.0
 LUCI_AUDIT_MAX_ENTRIES = 4096
 _LUCI_AUDIT: dict[tuple[int, str], float] = {}
+
+# rpcd session ids and LuCI's own cookie values are opaque tokens. Bound them and keep them to
+# cookie-safe characters before echoing a browser-supplied value into a response header: this
+# header becomes the router's Cookie header verbatim.
+_COOKIE_VALUE_RE = re.compile(r"^[A-Za-z0-9._~-]{1,256}$")
+_LUCI_COOKIE_NAMES = ("sysauth", "sysauth_http", "sysauth_https")
+# nginx's auth_request subrequest does not carry the browser's Cookie header, so the rendered
+# auth location forwards the three LuCI cookies in dedicated headers instead. Caddy and a
+# direct request to this endpoint still have them in request.cookies(), which is the fallback.
+_LUCI_COOKIE_HEADERS = {
+    "sysauth": "X-Tg-Sysauth",
+    "sysauth_http": "X-Tg-Sysauth-Http",
+    "sysauth_https": "X-Tg-Sysauth-Https",
+}
+
+
+def _browser_luci_cookies(request: Request) -> str:
+    """The browser's own LuCI session cookies, in the shape the router expects.
+
+    Used when the panel has no agent-minted session to inject (a viewer, or a router whose
+    heartbeats predate passwordless LuCI). Values that are not cookie-safe are dropped rather
+    than echoed, and nothing except the three LuCI names is ever forwarded.
+    """
+    parts: list[str] = []
+    for name in _LUCI_COOKIE_NAMES:
+        value = request.headers.get(_LUCI_COOKIE_HEADERS[name]) or request.cookies.get(name)
+        if value and _COOKIE_VALUE_RE.fullmatch(value):
+            parts.append(f"{name}={value}")
+    return "; ".join(parts)
+
+
+def _luci_cookie_header(request: Request, db, settings, item: Router, user: User) -> str:
+    """The Cookie header the proxy must send to this router's LuCI.
+
+    Admin and operator get the agent-minted rpcd session when the router reported one: LuCI
+    accepts that session id without any password, so access rests on the SSH tunnel key and
+    the panel gate rather than on per-router LuCI passwords. Everyone else - and every router
+    that has not reported a session - keeps the browser's own LuCI cookies, so a viewer who
+    knows the router password still logs in normally and never receives an admin session.
+    """
+    if user.role in FULL_ACCESS_ROLES:
+        stored = db.get(RouterLuciSession, item.id)
+        if stored is not None and stored.sid and _COOKIE_VALUE_RE.fullmatch(stored.sid):
+            return "; ".join(f"{name}={stored.sid}" for name in _LUCI_COOKIE_NAMES)
+    return _browser_luci_cookies(request)
 
 
 def _should_audit(user_id: int, router_id: str, now: float) -> bool:
@@ -167,6 +213,9 @@ async def auth_request(
             "X-Tg-User": user.username,
             "X-Tg-Role": user.role,
             "X-Tg-Router": item.slug,
+            # The proxy copies this header into the router's Cookie header. It is a response
+            # header from this subrequest only and never reaches the browser.
+            "X-Tg-Luci-Cookies": _luci_cookie_header(request, db, settings, item, user),
             "Cache-Control": "no-store",
         },
     )

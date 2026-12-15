@@ -77,6 +77,8 @@ WORKDIR /opt/tunnelgate
 # COPY preserves that; root-owned 0600 sources would make the app unreadable to
 # the unprivileged user (PermissionError on app/__init__.py at import time).
 COPY --chown=tunnelgate:tunnelgate app /opt/tunnelgate/app
+# The agent tree the panel serves to routers (installer + self-update bundle).
+COPY --chown=tunnelgate:tunnelgate agent /opt/tunnelgate/agent
 # The app serves the SPA itself (index.html fallback), so the build output has to
 # be in the image. web/dist is a build artefact that is deliberately NOT in the
 # repository (.gitignore), so it is built in the "web" stage above and copied

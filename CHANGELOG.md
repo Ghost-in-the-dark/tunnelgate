@@ -8,6 +8,32 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.7.0] - 2026-12-15
+
+### Added
+
+- **Automatic agent self-update.** The panel ships a deterministic, checksummed tar.gz bundle
+  of the router agent (`POST /api/v1/routers/{id}/agent-update`, authenticated with the same
+  router API token as the heartbeat) and advertises it in the heartbeat response's
+  `desired.agent_update` (`version`, `url`, `sha256`) while a router reports an older
+  `client_version`. The agent verifies the archive checksum, the member list and every
+  per-file checksum (busybox `tar`, `gzip` and `sha256sum`, no `base64`), replaces its own
+  scripts atomically and bumps `tunnelgate.main.client_version`; the ssh loop keeps running and
+  the procd heartbeat loop re-reads the heartbeat script on its next 60 s iteration, so an
+  upgrade does not drop the tunnel or any console session. Existing agents older than 1.1 do
+  not understand `desired.agent_update` and still need one installer re-run or key rotation.
+- `RouterOut` reports `agent_version` (the version this panel ships) and
+  `agent_update_available`; the router page's Agent card shows when an update is pending.
+- Router agent 1.1 (`CLIENT_VERSION` in `agent/install.sh`).
+
+### Changed
+
+- The heartbeat `desired` payload now carries `agent_update` in addition to `heartbeat_url`.
+  `verify_tls` is still not part of it.
+- A deployment without the `agent/` tree (e.g. a container image built without it) serves no
+  update: the panel omits `desired.agent_update` and the endpoint answers `503
+  agent_bundle_unavailable`.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added

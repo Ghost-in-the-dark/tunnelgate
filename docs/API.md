@@ -417,7 +417,7 @@ Headers: `X-Bootstrap-Token`. Body (`BootstrapReport`, all optional):
 
 ```json
 {"hostname": "OpenWrt", "model": "Xiaomi AX3200", "openwrt_version": "23.05.5",
- "mac": "aa:bb:cc:dd:ee:ff", "uptime_seconds": 84213, "client_version": "1.0.0"}
+ "mac": "aa:bb:cc:dd:ee:ff", "uptime_seconds": 84213, "client_version": "1.1"}
 ```
 
 → `200` `BootstrapExchangeOut`
@@ -496,7 +496,10 @@ id is never echoed in the response.
 
 ```json
 {"ok": true, "status": "online", "server_time": "...", "tunnel_present": true,
- "desired": {"heartbeat_url": "https://panel.example.com/api/v1/routers/9f3c.../heartbeat"},
+ "desired": {"heartbeat_url": "https://panel.example.com/api/v1/routers/9f3c.../heartbeat",
+             "agent_update": {"version": "1.1",
+                              "url": "https://panel.example.com/api/v1/routers/9f3c.../agent-update",
+                              "sha256": "<64 hex>"}},
  "console": {"serial": 1, "user": "root",
              "public_key": "ssh-ed25519 AAAA... tunnelgate-console",
              "fingerprint": "SHA256:...",
@@ -513,9 +516,14 @@ repeated on every heartbeat, so a router that missed a beat still converges, and
 not an http(s) URL is ignored with a log line rather than written. See
 `docs/INSTALL_SERVER.md`, "Moving the panel without re-installing routers".
 
-`desired` carries the address and **only** the address: the endpoint's `verify_tls` is not part
-of it, so changing the flag never reaches a router that is already installed. That router's policy
-is the `tunnelgate.main.tls_verify` option the installer wrote for it - see
+`desired.agent_update` is present while the router reports a `client_version` older than the
+agent this panel ships (`version`, `url`, `sha256` of the bundle). The agent downloads the
+bundle from `POST /api/v1/routers/{id}/agent-update`, verifies the archive and file checksums,
+replaces its scripts in place and rewrites `tunnelgate.main.client_version`; it never restarts
+the tunnel. A router that never reported a `client_version` gets no `agent_update` (agents
+older than the field cannot understand it and need one installer re-run or key rotation).
+`verify_tls` is still not part of `desired`: changing the flag never reaches an installed router,
+whose policy is the `tunnelgate.main.tls_verify` option the installer wrote - see
 `docs/SECURITY.md`, "When to turn certificate verification off".
 
 `console` is present only while the router's stored key serial is behind the server's, so a
@@ -524,6 +532,18 @@ metadata and deliver the console key; it can **never** mark a router online (tha
 observed tunnel - see ARCHITECTURE.md §7). It also records the router's observed source address
 in `client_ip`, which is why the reverse-proxy trust rules in `docs/SECURITY.md` §7 matter for
 the audit trail.
+
+---
+
+### `POST /api/v1/routers/{id}/agent-update`
+
+Router-facing. Authenticates with the router API token exactly like the heartbeat
+(`X-Api-Token`, Basic username or an `api_token` JSON body field); a router can only fetch its
+own bundle. Returns `application/gzip`: the deterministic tar.gz the panel ships
+(`VERSION`, `SHA256SUMS`, `json.sh`, `ssh-loop`, `tunnelgate-heartbeat`, `tunnelgate-uninstall`,
+`tunnelgate.init`), with `X-TunnelGate-Agent-Version` and `X-TunnelGate-Agent-Sha256` headers
+and `Cache-Control: no-store`. → `200`; `401 invalid_api_token`; `503 agent_bundle_unavailable`
+when this deployment has no `agent/` tree.
 
 ---
 
@@ -870,7 +890,7 @@ See `docs/INSTALL_SERVER.md`, "Moving the panel without re-installing routers".
 The flag changes nothing about the address: the next `POST /api/v1/routers` renders a command
 that fetches with `-k` / `--no-check-certificate` instead of verifying. It reaches **new**
 installs only - a router that is already installed keeps the policy in its own UCI option, since
-the heartbeat's `desired` payload carries the address and nothing else
+the heartbeat's `desired` payload carries the heartbeat address and the agent update bundle metadata (never the TLS flag)
 (see [Heartbeat](#heartbeat-router-facing)).
 
 Audit: `settings.agent_endpoint.save`, `detail: {agent_url, verify_tls}`.
@@ -947,7 +967,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
- "version": "1.6.0",
+ "version": "1.7.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

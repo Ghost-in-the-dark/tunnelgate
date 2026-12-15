@@ -541,7 +541,7 @@ uci commit tunnelgate
 ```
 
 Changing the panel setting does **not** reach a router that is already installed - the heartbeat's
-`desired` payload carries the address and nothing else - so the two sides must be moved together
+`desired` payload carries the heartbeat address and agent update metadata, never the TLS flag - so the two sides must be moved together
 when you tighten this back up: fix the certificate, flip each installed router with the commands
 above, then clear the checkbox so future installs verify again. Only the exact value `0` disables
 verification; a missing option, `1`, or anything the agent does not understand means verify, so a

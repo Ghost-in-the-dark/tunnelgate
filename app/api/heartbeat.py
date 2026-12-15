@@ -34,7 +34,7 @@ from ..models import (
     RouterLuciSession,
 )
 from ..schemas import HeartbeatIn, HeartbeatOut, iso
-from ..services import agent_endpoint
+from ..services import agent_bundle, agent_endpoint
 from ..services import keys as keys_service
 from .bootstrap import json_object, token_from_request, validated_fields, with_challenge
 
@@ -164,6 +164,19 @@ async def heartbeat(
     # panel (new hostname, TLS in front, another port) cannot re-run the installer on devices
     # that are already in the field - and without it they would silently rot on the old address.
     desired = {"heartbeat_url": _heartbeat_url(item, db, settings)}
+    shipped = agent_bundle.shipped_agent_version()
+    if shipped is not None and agent_bundle.needs_update(item.client_version, shipped):
+        # A router that reports an older agent pulls the current one on its next loop. The
+        # agent verifies both the archive checksum and every file checksum before replacing
+        # its own scripts, and never restarts the tunnel - see app/services/agent_bundle.py.
+        try:
+            desired["agent_update"] = {
+                "version": shipped,
+                "url": f"{agent_endpoint.agent_url(db, settings)}/api/v1/routers/{item.id}/agent-update",
+                "sha256": agent_bundle.build_agent_bundle().sha256,
+            }
+        except agent_bundle.AgentBundleError:
+            log.warning("agent bundle is unavailable; not advertising an update")
 
     _store_luci_session(db, item, data.get("luci_session"))
 

@@ -269,24 +269,25 @@ def _transports_for(credential: WebAuthnCredential) -> list:
     return out
 
 
-def registration_options(
-    *, user: User, rp_id: str, existing: list[WebAuthnCredential], challenge: bytes
-) -> dict:
-    """PublicKeyCredentialCreationOptions for enrolling a new passkey."""
+def registration_options(*, user: User, rp_id: str, challenge: bytes) -> dict:
+    """PublicKeyCredentialCreationOptions for enrolling a new passkey.
+
+    Deliberately no excludeCredentials: synced passkeys (Google Password Manager,
+    iCloud Keychain) are present on every signed-in device, and Chrome then rejects
+    creation with InvalidStateError before the user can approve it - so an account that
+    already had one passkey could never add another from a phone. Uniqueness by
+    credential id is still enforced when the response is verified.
+    """
     import json
 
     from webauthn import generate_registration_options
-    from webauthn.helpers import base64url_to_bytes, options_to_json
+    from webauthn.helpers import options_to_json
     from webauthn.helpers.structs import (
         AuthenticatorSelectionCriteria,
-        PublicKeyCredentialDescriptor,
         ResidentKeyRequirement,
         UserVerificationRequirement,
     )
 
-    exclude = [
-        PublicKeyCredentialDescriptor(id=base64url_to_bytes(c.credential_id)) for c in existing
-    ]
     options = generate_registration_options(
         rp_id=rp_id,
         rp_name=TOTP_ISSUER,
@@ -298,7 +299,6 @@ def registration_options(
             resident_key=ResidentKeyRequirement.PREFERRED,
             user_verification=UserVerificationRequirement.PREFERRED,
         ),
-        exclude_credentials=exclude or None,
     )
     return json.loads(options_to_json(options))
 

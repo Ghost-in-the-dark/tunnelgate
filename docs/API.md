@@ -223,7 +223,10 @@ before every change; wrong password → `403 invalid_credentials`):
 `totp/setup` returns the secret, the `otpauth://` URI and a data-URI SVG QR code; TOTP stays
 disabled until `totp/enable` verifies a code, and enabling it issues 10 recovery codes exactly
 once. `passkeys/register/options` returns WebAuthn `PublicKeyCredentialCreationOptions` (`rp`,
-`user`, `challenge`, `pubKeyCredParams`, `excludeCredentials`, ...). The `verify` route stores the
+`user`, `challenge`, `pubKeyCredParams`, `authenticatorSelection`, ...). It deliberately sends no
+`excludeCredentials`: a synced passkey (Google Password Manager, iCloud Keychain) exists on every
+signed-in device, so excluding it makes Chrome reject the next registration before the user can
+approve. Uniqueness is enforced when the response is verified. The `verify` route stores the
 credential key `id` (base64url), `name`, `created_at`, `last_used_at` and `transports`.
 
 Additional errors: `409 totp_already_enabled`, `400 totp_not_setup`, `400 mfa_not_enabled`,
@@ -934,7 +937,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
- "version": "1.5.0",
+ "version": "1.5.1",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

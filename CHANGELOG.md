@@ -8,6 +8,19 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.5.1] - 2026-12-15
+
+### Fixed
+
+- **Adding a second passkey from a phone no longer fails silently.** Passkey registration
+  options carried the account's existing credentials in `excludeCredentials`. A synced
+  passkey (Google Password Manager, iCloud Keychain) is present on every device signed in to
+  the same account, so Android Chrome rejected the next registration with `InvalidStateError`
+  before the approval prompt and no credential ever reached the server. New passkeys are
+  created normally; uniqueness by credential id is still enforced when the response is
+  verified. The UI now also names `InvalidStateError`, `NotSupportedError` and `SecurityError`
+  instead of a generic failure.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added

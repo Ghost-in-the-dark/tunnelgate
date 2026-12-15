@@ -333,6 +333,39 @@ def test_passkey_login_unknown_user_same_answer_as_no_passkey(client):
     assert r.json()["error"]["code"] == "passkey_not_registered"
 
 
+def test_passkey_registration_options_never_exclude_synced_credentials(admin_client, settings):
+    """A synced passkey (Google Password Manager) is present on every signed-in device.
+
+    Sending it in excludeCredentials makes Chrome reject the next registration with
+    InvalidStateError before the user can approve, which is how the Android phone could
+    never add a second passkey."""
+    from app.services.proxy import public_origin
+
+    auth = SoftAuthenticator(_rp_id(settings))
+    r = admin_client.post(
+        "/api/auth/mfa/passkeys/register/options", json={"password": ADMIN_PASSWORD}
+    )
+    assert r.status_code == 200, r.text
+    payload = r.json()
+    credential = auth.attestation({**payload["options"], "_origin": public_origin(settings)})
+    r = admin_client.post(
+        "/api/auth/mfa/passkeys/register/verify",
+        json={
+            "challenge_token": payload["challenge_token"],
+            "credential": credential,
+            "name": "Phone",
+        },
+    )
+    assert r.status_code == 200, r.text
+
+    r = admin_client.post(
+        "/api/auth/mfa/passkeys/register/options", json={"password": ADMIN_PASSWORD}
+    )
+    assert r.status_code == 200, r.text
+    options = r.json()["options"]
+    assert options.get("excludeCredentials", []) == []
+
+
 def test_management_requires_password_and_session(admin_client):
     r = admin_client.post("/api/auth/mfa/totp/setup", json={"password": "wrong-password"})
     assert r.status_code == 403

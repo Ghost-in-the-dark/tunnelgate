@@ -1265,6 +1265,23 @@ def _check_routes_include(settings: Settings, report: Report, nginx: str) -> Non
     if code == 0:
         report.ok("routes include", "nginx accepts the rendered config")
         return
+    if _nginx_test_blocked_by_permissions(output):
+        # nginx -t as the unprivileged service account cannot read the TLS private key
+        # (it is 0600 root:root) and fails while parsing the certificate directive - BEFORE
+        # it prints "syntax is ok". That says nothing about the include: on the live host
+        # "runuser -u tunnelgate -- nginx -t" stops at
+        #   cannot load certificate key ".../tls/privkey.pem": ... Permission denied
+        # and doctor used to report FAIL "routes include ... include it INSIDE the panel
+        # server block" for a config that is correct. Say the truth and send the operator
+        # to root instead of moving a working include.
+        report.warn(
+            "routes include",
+            "nginx -t could not read a file it needs: " + _nginx_blocking_error(output),
+            "re-run doctor as root (sudo ...) so nginx can read the TLS private key, or "
+            "grant this user read access if your deployment allows it; the include placement "
+            "itself was not judged",
+        )
+        return
     if _nginx_test_did_not_reach_the_config(output):
         # "nginx -t" is a full start-up: it parses the config, then tries to open the pid file
         # and temp paths. Run as the unprivileged service account, it dies on those with
@@ -1312,6 +1329,22 @@ def _nginx_test_did_not_reach_the_config(output: str) -> bool:
     """
     lowered = output.lower()
     return "syntax is ok" in lowered or "test is successful" in lowered
+
+
+def _nginx_test_blocked_by_permissions(output: str) -> bool:
+    """Did nginx -t die on a file it was not allowed to read, before judging the config?
+
+    The TLS private key is root-only by design (0600). Run as the panel's service account,
+    nginx fails while parsing ssl_certificate_key with "Permission denied" and never emits
+    the "syntax is ok" line that _nginx_test_did_not_reach_the_config looks for, so the
+    failure is about who ran the probe, not about the config it was probing.
+    """
+    lowered = output.lower()
+    return (
+        "permission denied" in lowered
+        or "cannot load certificate" in lowered
+        or "bio_new_file() failed" in lowered
+    )
 
 
 def _nginx_blocking_error(output: str) -> str:

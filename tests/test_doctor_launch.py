@@ -728,3 +728,27 @@ def test_a_public_agent_endpoint_passes(settings) -> None:
     check = next(c for c in report.checks if c.name == "agent endpoint")
     assert check.status == OK
     assert "https://panel.example.com" in check.detail
+
+
+def test_routes_include_does_not_blame_the_include_when_nginx_cannot_read_the_tls_key(
+    settings, tmp_path
+):
+    """Live update.sh runs doctor as tunnelgate, and nginx -t then dies on the root-only key.
+
+    The include is fine; the probe lacks the permission to read ssl_certificate_key. Reporting
+    FAIL with the include-placement fix sends the operator to move a correct include.
+    """
+    _path_mode(settings, gateway_host=settings.panel_host)
+    Path(settings.proxy_routes_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(settings.proxy_routes_path).write_text("location = /x/ { }\n")
+    nginx = _nginx_that_rejects(
+        tmp_path,
+        'cannot load certificate key "/etc/tunnelgate/tls/privkey.pem": '
+        "BIO_new_file() failed (SSL: error:8000000D:system library::Permission denied)",
+    )
+    report = Report()
+    _check_routes_include(settings, report, nginx)
+    check = next(c for c in report.checks if c.name == "routes include")
+    assert check.status == WARN
+    assert "INSIDE the panel server block" not in check.fix
+    assert "root" in check.fix

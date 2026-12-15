@@ -14,7 +14,7 @@ wrong - see [Trap 1](#trap-1-x-forwarded-proto-is-used-by-the-panel-not-just-uvi
 
 ## How settings are loaded
 
-`app/config.py` defines one `pydantic_settings.BaseSettings` subclass, `Settings`, with 65
+`app/config.py` defines one `pydantic_settings.BaseSettings` subclass, `Settings`, with 66
 fields (the count is checked by the tests). Its `model_config` says how they are read:
 
 | Config | Value | Consequence |
@@ -84,6 +84,19 @@ does not change, and the only ways to read or write it are
 endpoint**. What it costs to turn off is in [`SECURITY.md`](SECURITY.md), "When to turn
 certificate verification off".
 
+### The probe button is guarded against SSRF
+
+**Settings -> Agent endpoint -> Test** (and `POST /api/v1/settings/agent-endpoint/test`) makes
+the panel issue an outbound `GET` to the address being tested, so an admin-only route would
+otherwise be a pivot onto the panel's own loopback services, the LAN, or a cloud metadata
+endpoint. `app/services/agent_endpoint.py:probe` therefore refuses a destination unless every
+address its hostname resolves to is globally routable (private, loopback, link-local and
+reserved ranges all fail), and redirects stay disabled. A hostname that does not resolve is
+refused before any HTTP is attempted. The one case that needs an opt-in is a panel that itself
+lives on a private network: its own endpoint cannot be probed unless
+`TUNNELGATE_AGENT_PROBE_ALLOW_PRIVATE=true` is set (see the table below). That flag only relaxes
+the probe; it does not change anything a router dials or how the endpoint is stored.
+
 `TUNNELGATE_PANEL_URL` and `TUNNELGATE_PUBLIC_URL` are **not** that override. The first is the
 panel's internal address (what nginx `proxy_pass`es to); the second is the origin a browser sees.
 Confusing them is what makes a router visitor get redirected to `http://127.0.0.1:8080`.
@@ -145,6 +158,7 @@ at fleet size the journal becomes unreadable.
 | `TUNNELGATE_LOGIN_RATE_LIMIT` | `10` | Failed logins allowed per window, per client address. |
 | `TUNNELGATE_LOGIN_RATE_WINDOW_SECONDS` | `900` | The window for the limiter above. |
 | `TUNNELGATE_CORS_ORIGINS` | `[]` | Extra origins allowed to make credentialed requests. JSON list. Empty means same-origin only, which is the normal deployment. A `*` entry is refused at startup, because credentialed CORS with a wildcard lets any site read authenticated responses. |
+| `TUNNELGATE_AGENT_PROBE_ALLOW_PRIVATE` | `false` | Allow the agent-endpoint **Test** probe to reach a private, loopback or link-local destination. Off by default so the admin-only probe cannot be used as an SSRF pivot into the panel's network; set `true` only on a panel whose own endpoint lives on a LAN, where otherwise the probe would always refuse the address the panel is supposed to be reachable at. |
 
 `PUBLIC_URL` has one failure mode worth repeating: behind a TLS terminator `PANEL_URL` is loopback,
 and every redirect derived from it names `127.0.0.1` - a name the operator's browser cannot reach.
@@ -162,7 +176,7 @@ These are the settings that decide where a router's LuCI answers. `ROUTE_MODE` p
 | `TUNNELGATE_GATEWAY_HOST` | unset (= `gate.<host_suffix>`) | The one host serving every router in path mode. Must be a real DNS name, not an IP. Equal to `PANEL_HOST` selects the merged layout. |
 | `TUNNELGATE_PROXY_DRIVER` | `nginx` | `nginx`, `caddy` or `none`. `none` renders no router vhosts at all (dev only). Path mode requires `nginx`: it needs HTML rewriting and per-prefix cookie scoping, which the caddy driver does not do. |
 | `TUNNELGATE_PROXY_ROUTES_PATH` | `./data/tunnelgate.routes.conf` | The generated include the proxy reads. Its sibling `*.auth.conf` carries the shared `auth_request` snippet. |
-| `TUNNELGATE_PROXY_RELOAD_COMMAND` | `nginx -s reload` | Shell command run after a route change. **Leave empty under systemd and compose**: the unit sets `NoNewPrivileges=yes`, so the panel cannot signal root's nginx; the `tunnelgate-nginx-reload.path` unit does it instead. |
+| `TUNNELGATE_PROXY_RELOAD_COMMAND` | `nginx -s reload` | Command run after a route change. It is split into argv with `shlex` and executed directly, **without a shell**: pipes, redirects and `&&`/`;` are literal arguments, not operators, and doctor warns when the value still contains them. **Leave empty under systemd and compose**: the unit sets `NoNewPrivileges=yes`, so the panel cannot signal root's nginx; the `tunnelgate-nginx-reload.path` unit does it instead. |
 | `TUNNELGATE_PROXY_PLAIN_HTTP` | `false` | `true` when this nginx serves **plain HTTP to a proxy that terminates TLS**, i.e. the shape `scripts/quick-install.sh` installs. It describes the hop nginx serves, not the scheme a browser uses: `PUBLIC_URL` stays `https`, which is why `public_scheme()` cannot answer this question. It changes one thing: in path mode with the gateway on its own name, the gateway's `server` block lives in the installer's vhost and `routes.conf` holds locations only. Left `false` - every other install shape - the rendering is unchanged. |
 | `TUNNELGATE_CADDY_ADMIN_URL` | `http://127.0.0.1:2019` | Caddy admin API, used only when the driver is `caddy`. Must be loopback - doctor fails a remote admin API. |
 | `TUNNELGATE_CADDY_SERVER` | `srv0` | The Caddy server name routes are pushed into. |
@@ -206,7 +220,7 @@ listeners; these settings tell it where that file is and how to reach sshd.
 | `TUNNELGATE_SSH_HOST_KEY_PATH` | `/etc/ssh/ssh_host_ed25519_key.pub` | Host key whose fingerprint the installer pins for the router. |
 | `TUNNELGATE_AUTHORIZED_KEYS_PATH` | `./data/authorized_keys` | The rendered key file sshd reads. Must be writable by the panel and readable **as** the tunnel user, and must not live somewhere world-writable. |
 | `TUNNELGATE_AUTHORIZED_KEYS_MODE` | `384` (`0o600`) | File mode applied to `authorized_keys`. **Decimal integer** - see [Trap 6](#trap-6-authorized_keys_mode-is-a-decimal-int-holding-an-octal-value). |
-| `TUNNELGATE_SSHD_RELOAD_COMMAND` | empty | Shell command to reload sshd after a rewrite. Empty is correct: sshd re-reads `authorized_keys` on the next authentication, so a new key works without a reload. |
+| `TUNNELGATE_SSHD_RELOAD_COMMAND` | empty | Command to reload sshd after a rewrite. Like the proxy reload command, it is split into argv with `shlex` and run without a shell - pipes and redirects do not work; give one executable with arguments. Empty is correct: sshd re-reads `authorized_keys` on the next authentication, so a new key works without a reload. |
 
 The file is written atomically - temp file, `chmod`, `fsync`, `rename` - because sshd may read it at
 any moment and a half-written file locks operators out of their own routers. The security model of
@@ -517,6 +531,12 @@ nginx. A reload command there fails on every route change, silently from the UI'
 except for `reload_pending` in `/api/v1/stats`. Leave it empty and use the
 `tunnelgate-nginx-reload.path` unit, which runs as root and validates with `nginx -t` first. The
 same applies to compose, where the nginx service watches the file.
+
+Two further things about the reload command itself changed with the shell removal: the panel runs
+it as argv (no `/bin/sh`), so a value like `nginx -t && nginx -s reload` no longer chains two
+commands - doctor warns about the uninterpreted shell syntax - and a missing executable is
+reported as a failed reload rather than a shell exit code. The shipped systemd path unit keeps
+its own shell wrapper, which is where validation-before-reload belongs.
 
 ### Trap 11: a non-loopback tunnel address silently stays on loopback
 

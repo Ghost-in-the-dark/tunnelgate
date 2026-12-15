@@ -33,9 +33,11 @@ UI then renders as if the connection were insecure when it is merely unencrypted
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
+import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -365,6 +367,58 @@ def clear(db: Session) -> bool:
     return True
 
 
+def _public_destination_problem(url: str) -> str | None:
+    """Why this probe target must not be contacted, or None when it is a public destination.
+
+    The probe is admin-only and audited, but it still makes the panel issue an unauthenticated
+    GET to an address the caller chooses. Without this check a compromised admin session (or a
+    mistyped host) could turn the test button into an SSRF pivot onto the panel's own loopback
+    services, the LAN, or a cloud metadata endpoint (169.254.169.254). So every address the
+    hostname resolves to must be globally routable: loopback, RFC 1918/ULA, link-local, CGNAT,
+    reserved and documentation ranges all fail the "is_global" test and are refused.
+
+    The hostname is resolved once, here, and ALL returned addresses are checked - a name that
+    resolves to both a public and a private address is refused. httpx then resolves it again
+    when it connects, so a hostile DNS server could in principle return a different answer in
+    that window; the check is the practical guard the standard library offers without pinning
+    a custom resolver, and redirects are already disabled (follow_redirects=False) so a public
+    URL cannot bounce the request onto a private one.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port or DEFAULT_PORTS.get(parts.scheme or "", 443)
+    except ValueError as exc:
+        return f"probe refused: invalid URL {url!r}: {exc}"
+    if not host:
+        return f"probe refused: {url!r} has no host"
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        return f"probe refused: cannot resolve {host!r}: {exc}"
+    if not infos:
+        return f"probe refused: {host!r} did not resolve to any address"
+
+    blocked: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        raw = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            address = ipaddress.ip_address(raw)
+        except ValueError:
+            return f"probe refused: {host!r} resolved to an unusable address {raw!r}"
+        if not address.is_global:
+            blocked.append(str(address))
+    if blocked:
+        listed = ", ".join(sorted(set(blocked)))
+        return (
+            f"probe refused: {host!r} resolves to a non-public address ({listed}); "
+            "set TUNNELGATE_AGENT_PROBE_ALLOW_PRIVATE=true only if the panel lives on a "
+            "private network"
+        )
+    return None
+
+
 def probe(url: str, timeout: float = 5.0, *, verify_tls: bool = True) -> dict:
     """One unauthorised GET against "<url>/api/v1/health" to prove a router could reach it.
 
@@ -375,12 +429,27 @@ def probe(url: str, timeout: float = 5.0, *, verify_tls: bool = True) -> dict:
     panel", and a router configured to accept a self-signed certificate will. Verifying anyway
     would report "unreachable" for an endpoint that works - a worse answer than no probe at all,
     because the operator would go and change a setting that was already right.
+
+    By default the destination must be public (see _public_destination_problem): the target is
+    resolved first and refused, without touching httpx, if any address is loopback, private,
+    link-local, reserved or otherwise non-global. TUNNELGATE_AGENT_PROBE_ALLOW_PRIVATE=true
+    disables that guard for a panel that itself lives on a private/LAN address.
     """
     import time
 
     import httpx
 
     target = url.rstrip("/") + "/api/v1/health"
+    if not getattr(get_settings(), "agent_probe_allow_private", False):
+        blocked = _public_destination_problem(url)
+        if blocked is not None:
+            return {
+                "ok": False,
+                "checked_url": target,
+                "status_code": None,
+                "latency_ms": None,
+                "error": blocked[:300],
+            }
     started = time.monotonic()
     try:
         response = httpx.get(

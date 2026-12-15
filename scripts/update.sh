@@ -23,9 +23,10 @@ set -eu
 #   * the swap is rsync --delete, so a file deleted upstream disappears here too;
 #     two versions of the app importing each other is not a failure mode worth
 #     leaving open.
-#   * the restart is proved by asking /api/v1/health for the version, not by
-#     systemctl returning 0. A panel that dies on its first bind is ACTIVE for a
-#     second and then in auto-restart, which looks started.
+#   * the restart is proved by asking /api/v1/health for the version it serves
+#     (the X-TunnelGate-Version response header), not by systemctl returning 0.
+#     A panel that dies on its first bind is ACTIVE for a second and then in
+#     auto-restart, which looks started.
 #
 # TunnelGate has no migration engine by design (single-file SQLite, additive
 # changes only). That is why a schema change STOPS the update.
@@ -757,9 +758,20 @@ health_url() {
 }
 
 probe_version() {   # probe_version <url> -> the version, or nothing when it does not answer
-    body=$(curl -fsS --max-time 3 "$1" 2>/dev/null || true)
-    [ -n "$body" ] || return 0
-    printf '%s' "$body" | sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p'
+    # One request: -D - prints the response headers ahead of the body, so the
+    # version comes from the X-TunnelGate-Version header. The body JSON fallback
+    # keeps a rollback to an older release (which only had "version" in the body)
+    # from looking like a panel that never came back.
+    if ! response=$(curl -fsS --max-time 3 -D - "$1" 2>/dev/null); then
+        return 0
+    fi
+    [ -n "$response" ] || return 0
+    version=$(printf '%s' "$response" | sed -n 's/^[Xx]-[Tt]unnel[Gg]ate-[Vv]ersion:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n1)
+    if [ -z "$version" ]; then
+        version=$(printf '%s' "$response" | sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+    fi
+    [ -n "$version" ] || return 0
+    printf '%s' "$version"
 }
 
 # Wait for the health endpoint, up to 20 seconds. Prints the version it saw

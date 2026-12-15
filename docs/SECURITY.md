@@ -265,7 +265,10 @@ while the UI still reported "ready".
 ## 6. Panel authentication
 
 * **Passwords**: scrypt `n=2^14, r=8, p=1`, 16-byte salt, self-describing format
-  `scrypt$n$r$p$salt$hash`. Constant-time comparison. Minimum 8 characters.
+  `scrypt$n$r$p$salt$hash`. Constant-time comparison. Minimum 12 characters, no leading or
+  trailing whitespace, not the username, at least two of letters/digits/symbols, and a small
+  built-in list of common passwords is refused on creation and change. Existing hashes keep
+  working at login regardless of the rules in force when they were set.
   *Limitation*: scrypt at these parameters is not memory-hard enough to make an offline attack
   on a leaked hash expensive. If your threat model includes DB exfiltration, raise
   `SCRYPT_N` (cost: ~0.5 s per login) or switch to Argon2id.
@@ -645,6 +648,16 @@ row carries actor, role-derived username, router, IP and optional detail. Recomm
 ship to a log store you cannot rewrite (`journald` + off-host forwarding); the shipped
 `systemd` unit keeps stdout in the journal.
 
+**Audit is global by decision.** Any authenticated role, `viewer` included, may read
+`GET /api/v1/audit` in full: the log names every router and every user, including routers a
+viewer has no grant for. Per-router filtering of the audit stream is deliberately not
+implemented - the audit log is treated as an operator-visible record of what happened to the
+fleet, not as a per-router resource, and a viewer's isolation is enforced on the router and
+console APIs, not here. Nothing in the API promises per-router audit scoping; do not grant
+`viewer` to someone who must not learn that other routers exist, and do not treat audit as
+sensitive per-tenant data in a multi-team deployment (see the §10 limitation on single-team
+assumption).
+
 ## 9. Operational security checklist
 
 - [ ] `TUNNELGATE_SECRET_KEY` set, backed up somewhere safe, **not** in the repo
@@ -727,3 +740,9 @@ ship to a log store you cannot rewrite (`journald` + off-host forwarding); the s
     grants narrow who may open what but do not help here: the operator legitimately holds the
     grants. If any router is less trusted than the panel host - and a cheap internet-facing device
     usually is - use the separate layout.
+12. **Audit is global, not per-router.** Any authenticated account, including `viewer`,
+    can read the full audit stream via `GET /api/v1/audit`; rows name routers the account has
+    no grant for. This is a deliberate product decision (the audit log is a fleet-wide record,
+    not a per-router resource), documented in §8. If a deployment needs per-router audit
+    visibility, that is a new feature, not a configuration. Per-router grants still control
+    router access, LuCI and the console.

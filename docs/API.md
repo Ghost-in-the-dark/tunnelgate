@@ -579,6 +579,11 @@ asks for; `404 router_not_found` if the router does not exist.
 
 Filters: `router_id`, `actor`, `action`, `outcome`, `limit` (default 100, max 1000), `offset`.
 
+The audit stream is **global**: every authenticated role, `viewer` included, can read every
+row, including rows naming routers the caller has no grant for. `router_id` and the other
+filters narrow the result, they do not enforce access. Per-router audit scoping is deliberately
+not implemented; see [SECURITY.md §8](SECURITY.md#8-audit).
+
 ```json
 {"items": [{"id": 41, "ts": "...", "actor_username": "alice", "action": "router.create",
             "outcome": "ok", "router_id": "...", "router_name": "Office AP",
@@ -608,8 +613,14 @@ subresources does not create 40 rows.
 `DELETE /api/v1/users/{id}`
 
 ```json
-{"username": "bob", "password": "at-least-8-chars", "display_name": "Bob", "role": "operator"}
+{"username": "bob", "password": "at-least-12-chars", "display_name": "Bob", "role": "operator"}
 ```
+
+Passwords follow the same policy as `seed-admin`: at least 12 characters, no leading/trailing
+whitespace, not the username, at least two of letters/digits/symbols, and not a common
+password. A password shorter than 12 is a `422` from request validation; the other rules are
+`400 validation_error` with the reason in `error.message`. Existing hashes are not re-checked at
+login.
 
 The last active admin cannot be deleted or demoted (`409 last_admin`).
 
@@ -821,8 +832,15 @@ audited (`settings.agent_endpoint.test`, `detail: {checked_url, error, verify_tl
 ### `GET /api/v1/health` (no auth)
 
 ```json
-{"status": "ok", "version": "1.3.2", "time": "2026-11-17T21:42:34Z"}
+{"status": "ok", "time": "2026-11-17T21:42:34Z"}
 ```
+
+The body carries no version. The running version is returned in the `X-TunnelGate-Version`
+response header on `GET` and on `HEAD` (so `curl -sI <panel>/api/v1/health` reports it), which
+is what `scripts/update.sh` reads to prove which release answered after a restart. The
+authenticated config endpoint below still includes `version` for the SPA. Probes that need
+liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 and
+`{"status": "ok"}`.
 
 ### `GET /api/v1/config`
 
@@ -830,7 +848,7 @@ audited (`settings.agent_endpoint.test`, `detail: {checked_url, error, verify_tl
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
- "version": "1.3.2",
+ "version": "1.4.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

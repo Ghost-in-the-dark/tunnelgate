@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.3.2/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.3.2
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.4.0/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.4.0
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -380,6 +380,39 @@ ufw status verbose
 
 > **Before enabling ufw**: make sure your SSH port is allowed *and* that you have a second
 > session open. `ufw --force enable` on a box where 22 is blocked locks you out.
+
+### Restrict the plain-HTTP listener to the reverse proxy
+
+When TLS is terminated by a **separate reverse proxy** (the quick-install behind-proxy layout, or
+any edge in front of this host), the panel host itself serves plain HTTP on `:80` (and, in the
+behind-proxy vhost, TLS on `:8089` with the self-signed fallback certificate). Opening those
+ports to the whole LAN lets anyone on the network reach the login page and post credentials over
+cleartext, bypassing the edge entirely. Allow them only from the proxy address:
+
+```bash
+# nftables - replace 192.0.2.10 with the proxy's real address
+nft add table inet tg
+nft add chain inet tg input '{ type filter hook input priority 0; policy accept; }'
+nft add rule inet tg input tcp dport { 80, 8089 } ip saddr != 192.0.2.10 counter reject
+nft add rule inet tg input tcp dport { 80, 8089 } counter accept
+# persist it (Debian/Ubuntu): save the ruleset to /etc/nftables.conf and enable nftables.service
+
+# or with ufw
+ufw delete allow 80/tcp
+ufw allow from 192.0.2.10 to any port 80 proto tcp
+# and, if the :8089 TLS fallback block is kept:
+ufw allow from 192.0.2.10 to any port 8089 proto tcp
+```
+
+`:8089` exists only as the behind-proxy fallback listener. If the edge talks to `:80` (the
+default), delete the `:8089` server block from the vhost or deny it; leaving a self-signed TLS
+port open to the LAN adds no value. If the panel is reached directly (flat layout with its own
+Let's Encrypt certificate on `:443`), keep `:443` public and `:80` as the ACME/renewal
+port - the restriction above is for the proxy-terminated layout.
+
+Verify after applying: from a workstation on the LAN
+`curl -m3 -o /dev/null -w '%{http_code}' http://<panel-host>/login` must **not** return 200,
+while `curl -fsS https://<panel-public-name>/api/v1/health` from outside still returns 200.
 
 ---
 
@@ -893,6 +926,9 @@ Then:
 1. Bring up the new name (DNS, certificate, proxy vhost) and verify it with the
    `POST .../agent-endpoint/test` button - that probe runs **from the panel**, which is the only
    vantage point that matters ("my browser reaches it" proves nothing about a router's network).
+   The probe refuses private, loopback and link-local destinations by default, so an endpoint on
+   the panel's own LAN needs `TUNNELGATE_AGENT_PROBE_ALLOW_PRIVATE=true` in the panel env (see the
+   appendix) - without it the Test button reports `probe refused` and saves nothing.
 2. Save. From the next heartbeat on, routers converge within ~60 s; no reinstall, no SSH.
 3. Installs issued after the change already carry the new address. Anything still running the
    old installer needs re-issuing.
@@ -1173,7 +1209,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.3.2
+  | sudo sh -s -- --ref v1.4.0
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1210,7 +1246,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.3.2
+git fetch --tags && git checkout v1.4.0
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema
@@ -1273,10 +1309,10 @@ online reconnect within one retry interval.
 
 ## Appendix - environment variables
 
-`app/config.py` defines 65 settings; every one is settable as
+`app/config.py` defines 66 settings; every one is settable as
 `TUNNELGATE_<UPPER_SNAKE_NAME>` (plus `TUNNELGATE_ENV_FILE`, which points pydantic at a
 different env file). `docs/CONFIGURATION.md` is the full reference: every setting, its default,
-and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 65 keys - the
+and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 66 keys - the
 ones a normal install sets are active, the rest are commented at their defaults.
 
 Two things are worth knowing before you touch any of them:
@@ -1290,6 +1326,10 @@ Two things are worth knowing before you touch any of them:
   `setup-server.sh`) sets it **empty**. The panel unit runs `NoNewPrivileges=yes` and cannot signal
   a root-owned nginx; `tunnelgate-nginx-reload.path` reloads as root instead. See
   `deploy/README.md` "Why the nginx reload is not done by the panel".
+  Both reload commands (`TUNNELGATE_PROXY_RELOAD_COMMAND` and `TUNNELGATE_SSHD_RELOAD_COMMAND`) are
+  split into argv and run **without a shell**: a pipe, redirect or `&&` chain is passed as literal
+  arguments instead of executed. Give one executable and its arguments; doctor warns about shell
+  syntax it finds. The shipped systemd reload unit keeps its own shell wrapper.
 
 The values you are most likely to touch:
 
@@ -1317,7 +1357,7 @@ The values you are most likely to touch:
 | `TUNNELGATE_SSH_HOST_KEY_PATH` | `/etc/ssh/ssh_host_ed25519_key.pub` | Host key pinned into each router's `known_hosts` |
 | `TUNNELGATE_AUTHORIZED_KEYS_PATH` | `./data/authorized_keys` | Where router keys are rendered |
 | `TUNNELGATE_AUTHORIZED_KEYS_MODE` | `0600` | Octal int. sshd refuses an `authorized_keys` that is group- or world-writable |
-| `TUNNELGATE_SSHD_RELOAD_COMMAND` | empty | Run after `authorized_keys` changes. `authorized_keys` is re-read on the next authentication, so a reload is not needed for new keys to work |
+| `TUNNELGATE_SSHD_RELOAD_COMMAND` | empty | Run after `authorized_keys` changes, split into argv with no shell (pipes/redirects do not work). `authorized_keys` is re-read on the next authentication, so a reload is not needed for new keys to work |
 | `TUNNELGATE_PORT_MIN` / `TUNNELGATE_PORT_MAX` | `20000` / `25000` | LuCI tunnel port pool |
 | `TUNNELGATE_CONSOLE_PORT_MIN` / `TUNNELGATE_CONSOLE_PORT_MAX` | `25001` / `30000` | Console port pool |
 | `TUNNELGATE_PANEL_BIND_ADDRESS` | unset (= `BIND_ADDRESS`, then `127.0.0.1`) | Address the panel's uvicorn socket binds. The launcher resolves the chain; the app never opens the socket itself |
@@ -1332,7 +1372,7 @@ The values you are most likely to touch:
 | `TUNNELGATE_REQUIRE_HEALTH_FOR_ONLINE` | `true` | `true` = a live SSH forward with a dead LuCI is reported **offline**, not a false "online" |
 | `TUNNELGATE_PROXY_DRIVER` | `nginx` | `nginx` | `caddy` | `none` |
 | `TUNNELGATE_PROXY_ROUTES_PATH` | `./data/tunnelgate.routes.conf` | Generated vhost include |
-| `TUNNELGATE_PROXY_RELOAD_COMMAND` | `nginx -s reload` in code, **empty** in every shipped install shape | Shell command after a route change. Leave empty under systemd - see the note above |
+| `TUNNELGATE_PROXY_RELOAD_COMMAND` | `nginx -s reload` in code, **empty** in every shipped install shape | Command after a route change, split into argv with no shell (pipes/redirects/&& do not work). Leave empty under systemd - see the note above |
 | `TUNNELGATE_PROXY_PLAIN_HTTP` | `false` | `true` when this nginx serves plain HTTP to your TLS-terminating proxy (what `scripts/quick-install.sh` writes). It gates one rendering decision: a path-mode gateway on its own name then gets its `server` block in the installer's vhost, with `routes.conf` included inside it as locations only |
 | `TUNNELGATE_CADDY_ADMIN_URL` | `http://127.0.0.1:2019` | Caddy admin API, `PROXY_DRIVER=caddy` only |
 | `TUNNELGATE_CADDY_SERVER` | `srv0` | Caddy server name to inject routes into |
@@ -1344,6 +1384,7 @@ The values you are most likely to touch:
 | `TUNNELGATE_LOGIN_RATE_WINDOW_SECONDS` | `900` | Window for the limit above |
 | `TUNNELGATE_ADMIN_USERNAME` | `admin` | Seeded admin account |
 | `TUNNELGATE_CORS_ORIGINS` | `[]` | Extra allowed origins. **JSON list syntax** |
+| `TUNNELGATE_AGENT_PROBE_ALLOW_PRIVATE` | `false` | Allow the agent-endpoint Test probe to reach a private/LAN destination. Required when the panel's own endpoint is on a LAN; leave it `false` on an internet-facing panel so the admin probe cannot be used as an SSRF pivot |
 | `TUNNELGATE_ROUTER_COOKIE_NAME` | `tg_luci` | Cookie the router vhost sets; deliberately different from the panel session so the two can never be confused |
 | `TUNNELGATE_LAUNCH_TICKET_TTL_SECONDS` | `120` | Redeemability of the single-use launch ticket |
 | `TUNNELGATE_ROUTER_SESSION_TTL_MINUTES` | `60` | Lifetime of the router-host cookie |

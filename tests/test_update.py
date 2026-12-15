@@ -210,6 +210,92 @@ def test_the_health_check_asks_the_panel_which_version_it_runs() -> None:
         "a unit whose process dies on its first bind is briefly ACTIVE and then in "
         "auto-restart, so systemd's own verdict is not proof of health"
     )
+    # WP-6: the version moved from the health JSON body to the X-TunnelGate-Version header.
+    assert "X-TunnelGate-Version" in text
+    assert "-D -" in text, "one request must return the headers and body together"
+    header_probe = text.index("X-TunnelGate-Version")
+    body_fallback = text.index('"version":')
+    assert header_probe < body_fallback, (
+        "the header must be tried before the legacy body fallback, or a new panel's "
+        "response (no version in the body) looks like no answer"
+    )
+
+
+def _probe_version_block() -> str:
+    """The real probe_version/wait_for_health functions, run with a stubbed curl."""
+    text = _text()
+    start = text.index("probe_version() {")
+    end = text.index('say "restarting ')
+    return text[start:end]
+
+
+def _probe_version(response: str = "", mode: str = "ok") -> subprocess.CompletedProcess:
+    script = (
+        "set -eu\n"
+        "curl() {\n"
+        '    if [ "${CURL_MODE:-ok}" = fail ]; then return 22; fi\n'
+        '    printf "%s" "${CURL_RESPONSE:-}"\n'
+        "}\n" + _probe_version_block() + "probe_version http://panel.test/api/v1/health\n"
+    )
+    return subprocess.run(
+        ["sh", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+        env={"PATH": "/usr/bin:/bin", "CURL_RESPONSE": response, "CURL_MODE": mode},
+    )
+
+
+def test_probe_version_reads_the_version_header() -> None:
+    response = (
+        "HTTP/1.1 200 OK\r\n"
+        "X-TunnelGate-Version: 1.3.2\r\n"
+        "Content-Type: application/json\r\n"
+        "\r\n"
+        '{"status":"ok","time":"2026-11-17T21:42:34Z"}'
+    )
+    result = _probe_version(response)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "1.3.2"
+
+
+def test_probe_version_accepts_a_lowercase_header_name() -> None:
+    response = 'HTTP/1.1 200 OK\r\nx-tunnelgate-version: 9.9.9\r\n\r\n{"status":"ok"}'
+    result = _probe_version(response)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "9.9.9"
+
+
+def test_probe_version_prefers_the_header_over_a_body_version() -> None:
+    response = (
+        "HTTP/1.1 200 OK\r\n"
+        "X-TunnelGate-Version: 2.0.0\r\n"
+        "\r\n"
+        '{"status":"ok","version":"1.0.0","time":"2026-11-17T21:42:34Z"}'
+    )
+    result = _probe_version(response)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "2.0.0"
+
+
+def test_probe_version_falls_back_to_the_body_for_an_older_panel() -> None:
+    """A rollback to a release that predates the header must not look like a dead panel."""
+    response = (
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/json\r\n"
+        "\r\n"
+        '{"status":"ok","version":"1.2.0","time":"2026-11-17T21:42:34Z"}'
+    )
+    result = _probe_version(response)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "1.2.0"
+
+
+def test_probe_version_returns_nothing_when_the_panel_does_not_answer() -> None:
+    result = _probe_version("", mode="fail")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
 
 
 def test_check_only_touches_nothing() -> None:

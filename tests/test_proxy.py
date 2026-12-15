@@ -468,7 +468,10 @@ def test_manager_runs_the_reload_command_only_when_something_changed(db, setting
     import asyncio
 
     stamp = tmp_path / "reloaded"
-    manager = _manager(settings, reload=f"printf x >> {stamp}")
+    reloader = tmp_path / "reload.sh"
+    reloader.write_text(f"#!/bin/sh\nprintf x >> {stamp}\n")
+    reloader.chmod(0o755)
+    manager = _manager(settings, reload=str(reloader))
     _make_router(db, settings, slug="edge-one")
 
     asyncio.run(manager.sync_routes())
@@ -480,7 +483,7 @@ def test_manager_runs_the_reload_command_only_when_something_changed(db, setting
 def test_manager_records_a_failing_reload_without_raising(db, settings):
     import asyncio
 
-    manager = _manager(settings, reload="exit 3")
+    manager = _manager(settings, reload="sh -c 'exit 3'")
     _make_router(db, settings, slug="edge-one")
 
     assert asyncio.run(manager.sync_routes()) is False
@@ -1559,3 +1562,231 @@ def test_the_settings_copy_of_router_url_agrees_with_the_renderer(settings):
     settings.gateway_host = "panel.example.com"
     settings.public_url = "http://panel.example.com:8095"
     assert settings.router_url("edge-one") == proxy_module.router_url(settings, "edge-one")
+
+
+# ------------------------------------------- WP-7: one copy of each security header
+# The application sets X-Content-Type-Options, X-Frame-Options, Referrer-Policy and
+# Permissions-Policy on every response so that direct deployments stay protected. When
+# nginx is in front, nginx owns those four (it also owns the CSP). Without
+# proxy_hide_header the client receives each of the four twice, and the two values for
+# X-Frame-Options and Referrer-Policy contradict each other. /assets/ additionally got
+# two Cache-Control headers (StaticFiles' max-age plus nginx's immutable). These tests
+# keep the three shipped vhosts free of both regressions.
+HIDDEN_SECURITY_HEADERS = (
+    "X-Content-Type-Options",
+    "X-Frame-Options",
+    "Referrer-Policy",
+    "Permissions-Policy",
+)
+
+
+def _nginx_sections(text: str) -> list[list[str]]:
+    """Directive lines of each server block, comments stripped, braces removed.
+
+    Only top-level (server-level) directives are returned: anything indented deeper than
+    the block's own brace depth (i.e. inside a location) is dropped. That is enough to
+    assert the server block hides the upstream copies, because a location that declares
+    its own add_header drops that inheritance - the /assets/ test below covers it.
+    """
+    sections: list[list[str]] = []
+    current: list[str] | None = None
+    depth = 0
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        if line.strip() == "server {":
+            current = []
+            depth = 1
+            sections.append(current)
+            continue
+        if current is not None:
+            opens = line.count("{")
+            closes = line.count("}")
+            if depth == 1 and opens == 0 and closes == 0:
+                current.append(line.strip())
+            depth += opens - closes
+            if depth <= 0:
+                current = None
+    return sections
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        PANEL_VHOST,
+        GATEWAY_VHOST,
+        REPO / "deploy" / "nginx" / "tunnelgate.conf",
+    ],
+    ids=["behind-proxy-panel", "behind-proxy-gateway", "tls-panel"],
+)
+def test_every_shipped_vhost_hides_the_application_security_headers(template: Path) -> None:
+    """Each panel/gateway server block must hide the four upstream headers it restates."""
+    sections = _nginx_sections(template.read_text())
+    assert sections, f"{template.name} has no server blocks"
+    panel_like = 0
+    for section in sections:
+        has_security_headers = any(
+            line.startswith("add_header X-Frame-Options") for line in section
+        )
+        if not has_security_headers:
+            continue
+        panel_like += 1
+        for header in HIDDEN_SECURITY_HEADERS:
+            assert f"proxy_hide_header {header};" in section, (
+                f"{template.name}: a server block that sets {header} must hide the "
+                "upstream copy, or the client receives it twice"
+            )
+    assert panel_like >= 1, f"{template.name} sets no security headers at all"
+
+
+def test_asset_locations_emit_exactly_one_cache_control() -> None:
+    """No expires 1y next to add_header Cache-Control; the location restates the four.
+
+    'expires 1y' emits its own Cache-Control: max-age=... header, so combining it with
+    'add_header Cache-Control' sent two Cache-Control lines. The location also declares
+    an add_header, which in nginx stops inheritance of server-level add_header and
+    proxy_hide_header directives - so it must restate both the hides and the headers or
+    /assets/ silently loses four headers and regains the duplicates.
+    """
+    for template in (PANEL_VHOST, REPO / "deploy" / "nginx" / "tunnelgate.conf"):
+        text = template.read_text()
+        # Strip comments so prose mentioning 'expires 1y' does not count.
+        code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+        assert "expires 1y;" not in code, (
+            f"{template.name}: expires 1y emits a second Cache-Control header"
+        )
+        assets = text.index("location /assets/ {")
+        block = text[assets : text.index("}", assets)]
+        assert 'add_header Cache-Control "public, immutable, max-age=31536000" always;' in block
+        cache_lines = [
+            line.strip() for line in block.splitlines() if "add_header Cache-Control" in line
+        ]
+        assert len(cache_lines) == 1, f"{template.name}: {cache_lines}"
+        for header in HIDDEN_SECURITY_HEADERS:
+            assert f"proxy_hide_header {header};" in block, (
+                f"{template.name}: /assets/ hides {header}"
+            )
+            assert f"add_header {header} " in block, f"{template.name}: /assets/ restates {header}"
+
+
+def test_the_behind_proxy_headers_are_not_duplicated_live(settings, tmp_path, monkeypatch):
+    """Serve the shipped panel vhost over a real nginx and count the headers.
+
+    String tests cannot prove nginx's add_header inheritance rules; this drives the
+    template through a real nginx against a stub upstream that mimics the FastAPI
+    middleware (sets the four headers plus StaticFiles' Cache-Control).
+    """
+    nginx = shutil.which("nginx") or (
+        "/usr/sbin/nginx" if Path("/usr/sbin/nginx").exists() else None
+    )
+    if nginx is None:
+        pytest.skip("needs a real nginx binary")
+    import http.server
+    import socket
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+            self.send_header("Cache-Control", "max-age=31536000")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    # Pick two free loopback ports for the stub upstream and nginx.
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    upstream_port = probe.getsockname()[1]
+    probe.close()
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    nginx_port = probe.getsockname()[1]
+    probe.close()
+
+    server = http.server.HTTPServer(("127.0.0.1", upstream_port), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    prefix = tmp_path / "live"
+    (prefix / "logs").mkdir(parents=True)
+    vhost = PANEL_VHOST.read_text()
+    vhost = vhost.replace("listen 80 default_server;", f"listen 127.0.0.1:{nginx_port};")
+    vhost = vhost.replace("listen [::]:80 default_server;", "")
+    vhost = vhost.replace(
+        "include /etc/nginx/tunnelgate/routes.conf;", f"include {prefix}/routes.conf;"
+    )
+    (prefix / "routes.conf").write_text("")
+    vhost = vhost.replace(
+        "proxy_pass http://127.0.0.1:8080;", f"proxy_pass http://127.0.0.1:{upstream_port};"
+    )
+    vhost = vhost.replace("/var/log/nginx/", f"{prefix}/logs/")
+    (prefix / "vhost.conf").write_text(vhost)
+    conf = (
+        f"pid {prefix}/nginx.pid;\n"
+        f"error_log {prefix}/logs/error.log;\n"
+        "events {}\n"
+        f"http {{ access_log {prefix}/logs/access.log; "
+        "map $http_upgrade $connection_upgrade { default upgrade; '' close; } "
+        "map $http_x_forwarded_proto $tg_forwarded_proto { default $http_x_forwarded_proto; '' $scheme; } "
+        f"include {prefix}/vhost.conf; }}"
+    )
+    (prefix / "nginx.conf").write_text(conf)
+    started = subprocess.run(
+        [nginx, "-c", str(prefix / "nginx.conf"), "-p", str(prefix)], capture_output=True, text=True
+    )
+    try:
+        assert started.returncode == 0, started.stdout + started.stderr
+        import time
+
+        for _ in range(50):
+            try:
+                login = httpx.get(f"http://127.0.0.1:{nginx_port}/login", timeout=2)
+                break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("nginx did not start")
+        assert login.status_code == 200
+
+        # httpx merges duplicate headers; count the raw header lines off the wire instead.
+        def _wire_headers(path: str) -> list[str]:
+            proc = subprocess.run(
+                ["curl", "-sD", "-", "-o", "/dev/null", f"http://127.0.0.1:{nginx_port}{path}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return [
+                line.split(":", 1)[0].strip().lower()
+                for line in proc.stdout.splitlines()
+                if ":" in line
+            ]
+
+        login_lines = _wire_headers("/login")
+        for header in (
+            "x-content-type-options",
+            "x-frame-options",
+            "referrer-policy",
+            "permissions-policy",
+            "content-security-policy",
+        ):
+            assert login_lines.count(header) == 1, (header, login_lines)
+        # The stub answers every path with the asset Cache-Control too, so /assets/ shows
+        # the single Cache-Control the location emits.
+        asset_lines = _wire_headers("/assets/x.js")
+        assert asset_lines.count("cache-control") == 1, asset_lines
+    finally:
+        subprocess.run(
+            [nginx, "-s", "stop", "-c", str(prefix / "nginx.conf"), "-p", str(prefix)],
+            capture_output=True,
+        )
+        server.shutdown()
+        server.server_close()

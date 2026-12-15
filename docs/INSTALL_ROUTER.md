@@ -66,11 +66,22 @@ Every line of that is deliberate, and each one was forced by how a stock router 
   successful exchange returns `401 invalid_token` and changes nothing.
 * The token **does** land in the router's shell history (it is an argument, not a URL). It is
   single-use and short-lived, and the credential the panel logs is not this one.
+  Treat that paste command as sensitive on the router: **do not turn on shell tracing
+  (`set -x` / `sh -x`) and do not log the install command line** to a file, syslog or a
+  paste site while the token is still redeemable - the token is in `argv`, so it is visible in
+  `/proc/<pid>/cmdline`, in the shell's history and in any wrapper that records the command.
+  The installer itself does none of that: it logs only explicit, non-secret progress lines and
+  sends the token in the exchange's JSON body (never as an argument). After the run, clear the
+  history entry (`history -c` or delete the line) and remove the fetched script; a successful
+  exchange already made the token useless, but the file still carries it.
 
 The fetched script is left in `/tmp/tg-install.$$.sh`. The panel injects **four** assignments at
 the top of it - `TG_PANEL_URL`, `TG_BOOTSTRAP_TOKEN`, `TG_OS_TYPE` and `TG_TLS_VERIFY` - of
 which the URL and the token are required; nothing else in the file is secret. The private key
 is not there at all: it is minted by the exchange, after the script is already running.
+It is written under the router's `/tmp` with the process umask and is **not** deleted by the
+installer (it is the script currently running); `rm -f /tmp/tg-install.*.sh` after the install
+removes the copy that held `TG_BOOTSTRAP_TOKEN`.
 
 The command is also available later from the router page (**Install command**); issuing a new
 one invalidates the previous one.

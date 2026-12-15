@@ -7,7 +7,7 @@ a session.
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from sqlalchemy import func, select
 
 from ..config import utcnow
@@ -23,12 +23,26 @@ router = APIRouter(prefix="/api/v1", tags=["meta"])
 WIZARD_POLL_SECONDS = 2
 
 
+# The running version travels in a response header, not the unauthenticated JSON body: a probe
+# can still tell which release answered, and anonymous callers do not get a version field.
+HEALTH_VERSION_HEADER = "X-TunnelGate-Version"
+
+
 @router.get("/health")
-async def health() -> dict:
+async def health(response: Response) -> dict:
     """Liveness only: no auth, no database, no settings that can raise."""
     from .. import __version__
 
-    return {"status": "ok", "version": __version__, "time": iso(utcnow())}
+    response.headers[HEALTH_VERSION_HEADER] = __version__
+    return {"status": "ok", "time": iso(utcnow())}
+
+
+@router.head("/health")
+async def health_head() -> Response:
+    """HEAD for `curl -sI`: FastAPI does not answer HEAD on a GET-only route by itself."""
+    from .. import __version__
+
+    return Response(status_code=200, headers={HEALTH_VERSION_HEADER: __version__})
 
 
 @router.get("/config", response_model=ConfigOut)

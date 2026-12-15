@@ -392,6 +392,73 @@ def test_sync_authorized_keys_is_idempotent(db, settings, tmp_authorized_keys):
     assert first == second == 1
 
 
+# --------------------------------------------------------------------------- sshd reload command
+def test_reload_sshd_runs_argv_without_a_shell(monkeypatch) -> None:
+    """The reload command is split into argv and run with shell=False.
+
+    Before this the command was handed to /bin/sh, so an operator-supplied value carried the
+    whole shell metacharacter surface into the panel process. Now an argument containing a
+    pipe or redirect is passed literally, and a quoted argument stays one word.
+    """
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(list(argv))
+        # shell defaults to False, so the kwarg is omitted entirely; assert both that it is not
+        # enabled and that the argv was split rather than handed to a shell as one string.
+        assert kwargs.get("shell", False) is False
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(keys_service.subprocess, "run", fake_run)
+    settings = keys_service.get_settings()
+    settings.sshd_reload_command = 'systemctl reload sshd --message "a b"'
+    keys_service._reload_sshd(settings)
+    assert seen == [["systemctl", "reload", "sshd", "--message", "a b"]]
+
+
+def test_reload_sshd_passes_pipe_and_redirect_as_literal_args(monkeypatch) -> None:
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        keys_service.subprocess,
+        "run",
+        lambda argv, **k: seen.append(list(argv)) or subprocess.CompletedProcess(argv, 0),
+    )
+    settings = keys_service.get_settings()
+    settings.sshd_reload_command = "true | tee /tmp/x && echo hi > /tmp/y"
+    keys_service._reload_sshd(settings)
+    assert seen == [["true", "|", "tee", "/tmp/x", "&&", "echo", "hi", ">", "/tmp/y"]]
+
+
+def test_reload_sshd_ignores_an_empty_command(monkeypatch) -> None:
+    called: list = []
+    monkeypatch.setattr(keys_service.subprocess, "run", lambda *a, **k: called.append(a))
+    settings = keys_service.get_settings()
+    settings.sshd_reload_command = "   "
+    keys_service._reload_sshd(settings)
+    assert called == []
+
+
+def test_reload_sshd_logs_and_returns_on_bad_quoting(monkeypatch, caplog) -> None:
+    called: list = []
+    monkeypatch.setattr(keys_service.subprocess, "run", lambda *a, **k: called.append(a))
+    settings = keys_service.get_settings()
+    settings.sshd_reload_command = "systemctl reload 'unterminated"
+    keys_service._reload_sshd(settings)
+    assert called == []
+    assert "not a valid command line" in caplog.text
+
+
+def test_reload_sshd_swallows_a_missing_binary(monkeypatch, caplog) -> None:
+    def boom(*a, **k):
+        raise FileNotFoundError("no such helper")
+
+    monkeypatch.setattr(keys_service.subprocess, "run", boom)
+    settings = keys_service.get_settings()
+    settings.sshd_reload_command = "/nonexistent/helper"
+    keys_service._reload_sshd(settings)  # must not raise
+    assert "sshd reload command failed" in caplog.text
+
+
 # --------------------------------------------------------------------------- console key
 def test_issue_console_key_seals_the_private_half(db, settings):
     item = _router(db, settings)

@@ -21,6 +21,7 @@ import hmac
 import logging
 import os
 import pwd
+import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -140,15 +141,27 @@ def _reload_sshd(settings: Settings) -> None:
     command = (settings.sshd_reload_command or "").strip()
     if not command:
         return
+    # No shell: the command is split into argv and executed directly. That removes the shell
+    # metacharacter surface (pipes, redirection, ;, backticks, $()) from a value that runs in
+    # the panel process. The cost is that shell syntax no longer works - a pipe or redirect is
+    # passed as literal arguments to argv[0]; use a single executable with arguments.
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        log.warning("sshd reload command is not a valid command line (%s): %s", exc, command)
+        return
+    if not argv:
+        return
     try:
         subprocess.run(
-            command,
-            shell=True,
+            argv,
             capture_output=True,
             timeout=15,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
+        # OSError includes FileNotFoundError / PermissionError; the panel must keep serving
+        # even when the reload helper is missing or refuses, so this is a warning, never a raise.
         log.warning("sshd reload command failed: %s", command, exc_info=True)
 
 

@@ -59,8 +59,8 @@ def _guard_last_admin(db, item: User) -> None:
         )
 
 
-def _check_password(password: str) -> None:
-    problem = password_problem(password)
+def _check_password(password: str, username: str | None = None) -> None:
+    problem = password_problem(password, username=username)
     if problem:
         raise ApiError(400, "validation_error", problem)
 
@@ -81,7 +81,7 @@ async def create_user(
     _csrf: Annotated[None, CsrfGuard],
 ) -> UserOut:
     """Create an account. Username uniqueness is a 422, not a 409: it is a field-level conflict."""
-    _check_password(payload.password)
+    _check_password(payload.password, username=payload.username)
     existing = db.execute(
         select(User).where(User.username == payload.username)
     ).scalar_one_or_none()
@@ -144,7 +144,7 @@ async def update_user(
     revoked = 0
     if changed.get("password"):
         new_password = changed["password"]
-        _check_password(new_password)
+        _check_password(new_password, username=item.username)
         if verify_password(new_password, item.password_hash):
             raise ApiError(400, "validation_error", "The new password must differ from the old")
         item.password_hash = hash_password(new_password)

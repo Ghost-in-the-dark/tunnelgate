@@ -779,6 +779,10 @@ else
         ADMIN_PW=$ADMIN_PASSWORD
     else
         ADMIN_PW=$(openssl rand -base64 24 | tr -d '/+=\n' | cut -c1-24)
+        case "$ADMIN_PW" in
+            *[0-9]*) ;;
+            *) ADMIN_PW="${ADMIN_PW}7" ;;
+        esac
     fi
     SECRET=$(openssl rand -base64 48 | tr -d '\n')
     if [ "$DRY_RUN" -eq 0 ]; then

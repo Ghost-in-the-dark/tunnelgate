@@ -7,10 +7,16 @@ Basic-auth cases below are the exact payloads stock OpenWrt's uclient-fetch send
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import pytest
 
-from app.security import WWW_AUTHENTICATE_BASIC, basic_auth_username
+from app.security import (
+    MIN_PASSWORD_LENGTH,
+    WWW_AUTHENTICATE_BASIC,
+    basic_auth_username,
+    password_problem,
+)
 
 
 def _basic(payload: str) -> str:
@@ -81,3 +87,149 @@ def test_base64_containing_invalid_utf8_is_rejected():
 
 def test_the_challenge_is_the_one_uclient_fetch_needs():
     assert WWW_AUTHENTICATE_BASIC == 'Basic realm="tunnelgate"'
+
+
+# ------------------------------------------------------------------- password policy
+# WP-3: the minimum is 12 characters plus a few cheap guesses that were previously accepted:
+# the username itself, a single character class, and the top of every credential-stuffing list.
+# Only creation and change run this - existing hashes must keep logging in.
+def test_minimum_password_length_is_twelve():
+    assert MIN_PASSWORD_LENGTH == 12
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        "short",
+        "eleven-char",  # 11 characters, one short of the bound
+        "12345678901234",  # digits only
+        "abcdefghijklmno",  # letters only
+        "!!!!!!!!!!!!!!!",  # symbols only
+        "  strong-pass-123  ",  # leading/trailing whitespace
+        "password1234",  # common, mixed case handled by the test below
+        "tunnelgate123",  # product name plus digits
+    ],
+)
+def test_weak_passwords_are_rejected(password):
+    assert password_problem(password) is not None
+
+
+def test_a_password_that_is_the_username_is_rejected_case_insensitively():
+    assert password_problem("bobby-tables", username="bobby-tables") == (
+        "password must not be your username"
+    )
+    assert password_problem("Bobby-Tables", username="bobby-tables") == (
+        "password must not be your username"
+    )
+    assert password_problem("bobby-tables", username="someone-else") is None
+
+
+def test_common_password_list_is_checked_case_insensitively():
+    assert password_problem("Password1234") == (
+        "password is too common; choose something less guessable"
+    )
+    assert password_problem("TUNNELGATE123") == (
+        "password is too common; choose something less guessable"
+    )
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        "a1b2c3d4e5f6",  # exactly 12, letters + digits
+        "correct-horse-battery",  # letters + symbols
+        "Str0ng-Passw0rd!2026",
+        "admin-t3st-pass",  # the fixture admin password must stay valid
+        "fresh-admin-pass",  # used by test_auth's password-change test
+    ],
+)
+def test_strong_passwords_are_accepted(password):
+    assert password_problem(password) is None
+
+
+def test_the_length_error_names_the_new_bound():
+    assert password_problem("eleven-char") == "password must be at least 12 characters"
+
+
+def test_docs_state_the_twelve_character_bound():
+    repo = Path(__file__).resolve().parent.parent
+    cli = (repo / "docs" / "CLI.md").read_text()
+    security = (repo / "docs" / "SECURITY.md").read_text()
+    assert "MIN_PASSWORD_LENGTH` (12) characters" in cli
+    assert "at least 12 characters" in cli
+    assert "Minimum 12 characters" in security
+    for text in (cli, security):
+        assert "at least 8 characters" not in text
+        assert "Minimum 8 characters" not in text
+
+
+# ------------------------------------------------------------------- API bounds
+def test_create_user_api_enforces_the_policy(admin_client):
+    # Pydantic rejects the 11-character minimum with 422 before the handler runs.
+    short = admin_client.post(
+        "/api/v1/users",
+        json={"username": "short-pw-user", "password": "eleven-char", "role": "viewer"},
+    )
+    assert short.status_code == 422
+    # The other rules are handler checks: 400 validation_error with the reason.
+    digits = admin_client.post(
+        "/api/v1/users",
+        json={"username": "digits-user", "password": "123456789012", "role": "viewer"},
+    )
+    assert digits.status_code == 400
+    assert digits.json()["error"]["code"] == "validation_error"
+    same = admin_client.post(
+        "/api/v1/users",
+        json={"username": "twelve-chars", "password": "twelve-chars", "role": "viewer"},
+    )
+    assert same.status_code == 400
+    assert same.json()["error"]["code"] == "validation_error"
+    common = admin_client.post(
+        "/api/v1/users",
+        json={"username": "common-user", "password": "password1234", "role": "viewer"},
+    )
+    assert common.status_code == 400
+    # Exactly 12 characters with two classes is accepted, and the new account can log in.
+    ok = admin_client.post(
+        "/api/v1/users",
+        json={"username": "new-user", "password": "a1b2c3d4e5f6", "role": "viewer"},
+    )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["username"] == "new-user"
+
+
+def test_update_user_api_enforces_the_policy(admin_client):
+    created = admin_client.post(
+        "/api/v1/users",
+        json={"username": "patch-user", "password": "a1b2c3d4e5f6", "role": "viewer"},
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+    short = admin_client.patch(f"/api/v1/users/{user_id}", json={"password": "eleven-char"})
+    assert short.status_code == 422
+    weak = admin_client.patch(f"/api/v1/users/{user_id}", json={"password": "123456789012"})
+    assert weak.status_code == 400
+    assert weak.json()["error"]["code"] == "validation_error"
+
+
+def test_change_password_api_enforces_the_policy(admin_client):
+    from tests.conftest import ADMIN_PASSWORD
+
+    short = admin_client.post(
+        "/api/auth/password",
+        json={"current_password": ADMIN_PASSWORD, "new_password": "eleven-char"},
+    )
+    assert short.status_code == 422
+    weak = admin_client.post(
+        "/api/auth/password",
+        json={"current_password": ADMIN_PASSWORD, "new_password": "123456789012"},
+    )
+    assert weak.status_code == 400
+    assert weak.json()["error"]["code"] == "validation_error"
+
+
+def test_a_legacy_short_hash_still_logs_in(client, make_user):
+    """The policy applies to new passwords; it is never run on the login path."""
+    make_user("legacy-user", role="viewer", password="short")
+    r = client.post("/api/auth/login", json={"username": "legacy-user", "password": "short"})
+    assert r.status_code == 200, r.text

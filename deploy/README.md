@@ -54,9 +54,11 @@ Consequences worth knowing:
 * `/api/v1/stats` reports `reload_pending`, so a stuck reload is visible instead of silent.
 
 If you would rather let the panel reload nginx itself, drop the path unit, set
-`TUNNELGATE_PROXY_RELOAD_COMMAND='nginx -t && nginx -s reload'`, add a narrow sudoers rule, and
-set `NoNewPrivileges=no` (sudo cannot elevate under it). That is a real trade-off, not a
-preference: it hands the panel a path to root.
+`TUNNELGATE_PROXY_RELOAD_COMMAND='nginx -s reload'` (a single argv command - it is split with
+`shlex.split` and executed without a shell, so `&&`, pipes and redirection do not work), add a
+narrow sudoers rule, and set `NoNewPrivileges=no` (sudo cannot elevate under it). Run
+`nginx -t` separately if you need validation. That is a real trade-off, not a preference: it hands
+the panel a path to root.
 
 ---
 

@@ -22,6 +22,7 @@ import contextlib
 import getpass
 import json
 import os
+import shlex
 import shutil
 import socket
 import stat
@@ -216,7 +217,7 @@ def cmd_seed_admin(args: argparse.Namespace) -> int:
             _err("error: passwords do not match")
             return 2
 
-    problem = password_problem(password)
+    problem = password_problem(password, username=username)
     if problem:
         _err("error: " + problem)
         return 2
@@ -1113,6 +1114,19 @@ def _check_sub_filter(nginx: str, report: Report) -> None:
         )
 
 
+def _has_shell_syntax(argv: list[str]) -> bool:
+    """True when an argv token still carries shell syntax that the panel does not interpret.
+
+    Used by the reload-command check: the setting is split by shlex and run without a shell, so
+    "&&", ";" and redirection are ordinary arguments rather than operators, and saying "fine with
+    the shipped unit" would be a lie. The shipped systemd unit runs its own shell wrapper; the
+    panel itself never does.
+    """
+    return any(ch in arg for arg in argv for ch in "&|;<>" + chr(96)) or any(
+        "$(" in arg for arg in argv
+    )
+
+
 def _check_proxy(settings: Settings, report: Report) -> None:
     driver = (settings.proxy_driver or "none").strip().lower()
     if driver == "none":
@@ -1176,22 +1190,36 @@ def _check_proxy(settings: Settings, report: Report) -> None:
             )
         command = (settings.proxy_reload_command or "").strip()
         if command:
-            binary = command.split()[0]
-            if shutil.which(binary) or os.path.exists(binary):
-                report.ok("reload command", command)
-            else:
+            try:
+                argv = shlex.split(command)
+            except ValueError as exc:
+                argv = []
                 report.fail(
                     "reload command",
-                    f"{binary!r} is not executable",
-                    "fix TUNNELGATE_PROXY_RELOAD_COMMAND or leave it empty and use the "
-                    "tunnelgate-nginx-reload.path unit",
+                    f"{command!r} is not a valid command line: {exc}",
+                    "fix the quoting in TUNNELGATE_PROXY_RELOAD_COMMAND, or leave it empty "
+                    "and use the tunnelgate-nginx-reload.path unit",
                 )
-            if "&&" in command or ";" in command:
-                report.warn(
-                    "reload command",
-                    "runs a shell compound: " + command,
-                    "fine with the shipped unit; it validates with nginx -t before reloading",
-                )
+            if argv:
+                binary = argv[0]
+                if shutil.which(binary) or os.path.exists(binary):
+                    report.ok("reload command", command)
+                else:
+                    report.fail(
+                        "reload command",
+                        f"{binary!r} is not executable",
+                        "fix TUNNELGATE_PROXY_RELOAD_COMMAND or leave it empty and use the "
+                        "tunnelgate-nginx-reload.path unit",
+                    )
+                if _has_shell_syntax(argv):
+                    report.warn(
+                        "reload command",
+                        "contains shell syntax that is NOT interpreted: " + command,
+                        "the panel runs the command as argv, without a shell, so pipes, "
+                        "redirects and &&/; do not work; give one executable and its "
+                        "arguments, or leave it empty and use the "
+                        "tunnelgate-nginx-reload.path unit",
+                    )
         else:
             report.warn(
                 "reload command",

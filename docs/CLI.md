@@ -62,7 +62,7 @@ read the output.
 | Scripts, monitoring, ticket attachments | `doctor --json`, `check-schema --json`, `console-url --json` |
 
 ```bash
-python -m app.cli --version      # tunnelgate 1.3.2  (argparse "version" action, exit 0)
+python -m app.cli --version      # tunnelgate 1.4.0  (argparse "version" action, exit 0)
 python -m app.cli                # prints help, exit 2
 ```
 
@@ -114,8 +114,9 @@ also the "I locked myself out" command.
   installers always pass `--password`.
 
 The password is run through `security.password_problem` first: fewer than
-`MIN_PASSWORD_LENGTH` (8) characters, or leading/trailing whitespace, is rejected with exit
-`2` and no database change. There is no default password and no `--force`.
+`MIN_PASSWORD_LENGTH` (12) characters, leading/trailing whitespace, the username itself, a
+single character class (only letters, only digits or only symbols), or a common password is
+rejected with exit `2` and no database change. There is no default password and no `--force`.
 
 ```console
 $ .venv/bin/python -m app.cli seed-admin --password 'Str0ng-Passw0rd!2026'
@@ -126,7 +127,7 @@ $ .venv/bin/python -m app.cli seed-admin --username ops --password 'Str0ng-Passw
 created user 'ops' (id=2)
 
 $ .venv/bin/python -m app.cli seed-admin --password 'short'
-error: password must be at least 8 characters        # exit 2
+error: password must be at least 12 characters       # exit 2
 ```
 
 The second "updated" run prints `updated user 'admin' (id=1)` and **no** login URL: the URL
@@ -168,7 +169,7 @@ exit code, or on `"ok": false` in the JSON.
 
 ```console
 $ .venv/bin/python -m app.cli doctor
-OK   python: 3.13.5 / tunnelgate 1.3.2
+OK   python: 3.13.5 / tunnelgate 1.4.0
 WARN secret key: not set (dev mode)
       -> fine for development; production refuses to start without it
 OK   cookie flags: secure=False
@@ -189,10 +190,10 @@ The machine-readable shape is `Report.render(as_json=True)`:
 
 ```json
 {
-  "version": "1.3.2",
+  "version": "1.4.0",
   "ok": false,
   "checks": [
-    {"name": "python", "status": "ok", "detail": "3.13.5 / tunnelgate 1.3.2", "fix": ""},
+    {"name": "python", "status": "ok", "detail": "3.13.5 / tunnelgate 1.4.0", "fix": ""},
     {"name": "secret key", "status": "warn", "detail": "not set (dev mode)",
      "fix": "fine for development; production refuses to start without it"}
   ]
@@ -211,7 +212,7 @@ often not the function name.
 
 #### `_check_runtime` - "python", "secret key", "cookie flags"
 
-- `_check_version` emits `OK python: 3.13.5 / tunnelgate 1.3.2` - the interpreter triplet
+- `_check_version` emits `OK python: 3.13.5 / tunnelgate 1.4.0` - the interpreter triplet
   plus `app.__version__`. It never fails; a wrong Python fails at import instead.
 - **secret key**: `TUNNELGATE_SECRET_KEY` set is `OK`. Unset in `TUNNELGATE_ENV=production`
   is a **failure** (the app refuses to start and stored console keys cannot be decrypted);
@@ -377,9 +378,13 @@ not loopback"; the procedure is [docs/CONFIGURATION.md](CONFIGURATION.md) Trap 1
 - **nginx**: `shutil.which("nginx")` or `/usr/sbin/nginx`. Missing is only a **warning** - in
   the supported container deployment nginx is a separate service, and on bare metal the panel
   only writes config, it never serves it.
-- **reload command**: the first token of `TUNNELGATE_PROXY_RELOAD_COMMAND` must be executable
-  (failure otherwise). Empty is a warning: the panel writes `routes.conf` but never reloads
-  nginx, which is correct with the `tunnelgate-nginx-reload.path` unit and wrong without it.
+- **reload command**: `TUNNELGATE_PROXY_RELOAD_COMMAND` is split into argv with `shlex` and run
+  without a shell, so the first token must be executable (failure otherwise) and a command that
+  does not quote cleanly is a failure ("not a valid command line") rather than something a shell
+  would have sorted out. Shell syntax - a pipe, redirect, `&&`/`;` or `$(...)` - is **not
+  interpreted** and produces a warning naming the value: give one executable and its arguments.
+  Empty is a warning: the panel writes `routes.conf` but never reloads nginx, which is correct
+  with the `tunnelgate-nginx-reload.path` unit and wrong without it.
 - **caddy admin** (caddy driver only, in place of the nginx checks): reports
   `TUNNELGATE_CADDY_ADMIN_URL` and warns when it is **not on loopback** - Caddy's admin API
   is unauthenticated by design, so the only thing standing between it and the network is the

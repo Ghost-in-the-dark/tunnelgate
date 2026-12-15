@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, DEFAULT_RETRY_AFTER, api, friendlyMessage, setSession } from '../lib/api'
+import type { LoginResult, MfaMethod, MfaRequired } from '../lib/types'
 import { useAuth } from '../lib/hooks'
+import { PASSKEY_UNSUPPORTED_MESSAGE, getPasskey, isPasskeySupported } from '../lib/webauthn'
 import { Button } from '../components/Button'
 import { TextField } from '../components/Field'
 import { InlineAlert } from '../components/States'
@@ -22,18 +24,37 @@ function safeNext(raw: string | null): string | null {
   return raw
 }
 
+function isMfaRequired(result: LoginResult): result is MfaRequired {
+  return 'mfa_required' in result && result.mfa_required === true
+}
+
+/** Pick the first second factor the server offered that this browser can actually complete. */
+function initialMfaMode(methods: MfaMethod[]): 'totp' | 'recovery' {
+  if (methods.includes('totp')) return 'totp'
+  if (methods.includes('recovery')) return 'recovery'
+  return 'totp'
+}
+
+const EXPIRED_MESSAGE = 'Your sign-in attempt expired. Start again.'
+
 export function LoginPage() {
   const { bootState, user } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+  const [mode, setMode] = useState<'password' | 'passkey'>('password')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [fieldError, setFieldError] = useState<{ username?: string; password?: string }>({})
+  const [fieldError, setFieldError] = useState<{ username?: string; password?: string; code?: string }>({})
   const [submitting, setSubmitting] = useState(false)
   const [retryAfter, setRetryAfter] = useState<number | null>(null)
+  const [mfa, setMfa] = useState<MfaRequired | null>(null)
+  const [mfaMode, setMfaMode] = useState<'totp' | 'recovery'>('totp')
+  const [code, setCode] = useState('')
   const usernameRef = useRef<HTMLInputElement>(null)
+  const codeRef = useRef<HTMLInputElement>(null)
+  const passkeySupported = useMemo(() => isPasskeySupported(), [])
 
   // Count the 429 cooldown down to zero, then let the form submit again.
   useEffect(() => {
@@ -49,6 +70,10 @@ export function LoginPage() {
   useEffect(() => {
     usernameRef.current?.focus()
   }, [])
+
+  useEffect(() => {
+    if (mfa) codeRef.current?.focus()
+  }, [mfa, mfaMode])
 
   const state = location.state as LocationState | null
   const fromState = state?.from ? `${state.from.pathname}${state.from.search ?? ''}` : null
@@ -88,9 +113,35 @@ export function LoginPage() {
     return <Navigate to={from} replace />
   }
 
+  /** Shared mapping of API failures onto the alerts/countdown; returns nothing. */
+  const showFailure = (err: unknown, onExpired: () => void) => {
+    if (err instanceof ApiError && err.status === 429) {
+      setRetryAfter(err.retryAfter ?? DEFAULT_RETRY_AFTER)
+      setError(null)
+      return
+    }
+    if (err instanceof ApiError && err.code === 'mfa_expired') {
+      onExpired()
+      return
+    }
+    if (err instanceof ApiError && err.status === 401 && mfa) {
+      // The server's mfa_failed / passkey_failed message is written to be shown as-is.
+      setError(err.message || friendlyMessage(err))
+      return
+    }
+    setError(friendlyMessage(err))
+  }
+
+  const resetToPasswordStep = () => {
+    setMfa(null)
+    setCode('')
+    setFieldError({})
+    setPassword('')
+  }
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (retryAfter !== null) return
+    if (retryAfter !== null || submitting) return
     setError(null)
     setFieldError({})
 
@@ -104,8 +155,15 @@ export function LoginPage() {
 
     setSubmitting(true)
     try {
-      const session = await api.login(username.trim(), password)
-      setSession(session)
+      const result = await api.login(username.trim(), password)
+      setPassword('')
+      if (isMfaRequired(result)) {
+        setMfa(result)
+        setMfaMode(initialMfaMode(result.methods))
+        setCode('')
+        return
+      }
+      setSession(result)
       // `from` is history state recorded by RequireAuth or a same-origin path vetted by
       // safeNext(), so this navigation cannot leave the panel; a router handoff is a
       // same-origin /__tg/launch URL, which the server answers with a 303 to the router.
@@ -126,6 +184,109 @@ export function LoginPage() {
     }
   }
 
+  const verifyCode = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!mfa || retryAfter !== null || submitting) return
+    setError(null)
+    setFieldError({})
+
+    const trimmed = code.trim()
+    if (mfaMode === 'totp' && !/^\d{6}$/.test(trimmed)) {
+      setFieldError({ code: 'Enter the 6-digit code from your authenticator app.' })
+      return
+    }
+    if (mfaMode === 'recovery' && trimmed.length === 0) {
+      setFieldError({ code: 'Enter one of your recovery codes.' })
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const session =
+        mfaMode === 'totp'
+          ? await api.mfaVerifyTotp(mfa.challenge_token, trimmed)
+          : await api.mfaVerifyRecovery(mfa.challenge_token, trimmed)
+      setSession(session)
+      leave(from)
+    } catch (err) {
+      showFailure(err, () => {
+        resetToPasswordStep()
+        setError(EXPIRED_MESSAGE)
+      })
+      setCode('')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const verifyWithPasskey = async () => {
+    if (!mfa || retryAfter !== null || submitting) return
+    if (!passkeySupported) {
+      setError(PASSKEY_UNSUPPORTED_MESSAGE)
+      return
+    }
+    setError(null)
+    setFieldError({})
+    setSubmitting(true)
+    try {
+      const challenge = await api.mfaPasskeyOptions(mfa.challenge_token)
+      const credential = await getPasskey(challenge.options)
+      const session = await api.mfaPasskeyVerify(challenge.challenge_token || mfa.challenge_token, credential)
+      setSession(session)
+      leave(from)
+    } catch (err) {
+      showFailure(err, () => {
+        resetToPasswordStep()
+        setError(EXPIRED_MESSAGE)
+      })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const signInWithPasskey = async () => {
+    if (retryAfter !== null || submitting) return
+    setError(null)
+    setFieldError({})
+    if (!passkeySupported) {
+      setError(PASSKEY_UNSUPPORTED_MESSAGE)
+      return
+    }
+    if (!username.trim()) {
+      setFieldError({ username: 'Enter your username first.' })
+      usernameRef.current?.focus()
+      return
+    }
+    setSubmitting(true)
+    try {
+      const challenge = await api.passkeyOptions(username.trim())
+      const credential = await getPasskey(challenge.options)
+      const session = await api.passkeyVerify(challenge.challenge_token, credential)
+      setSession(session)
+      leave(from)
+    } catch (err) {
+      showFailure(err, () => {
+        setError(EXPIRED_MESSAGE)
+      })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const switchMode = (next: 'password' | 'passkey') => {
+    if (next === mode) return
+    setMode(next)
+    setError(null)
+    setFieldError({})
+  }
+
+  const offered = mfa?.methods ?? []
+  const canTotp = offered.includes('totp')
+  const canRecovery = offered.includes('recovery')
+  const canPasskey = offered.includes('passkey')
+  const canCode = canTotp || canRecovery
+  const codeFormMode = mfaMode === 'recovery' ? 'recovery' : 'totp'
+
   return (
     <div className="relative flex min-h-full items-center justify-center overflow-hidden bg-bg px-4 py-10">
       {/* Ambient accent glow - purely decorative, hidden from AT. */}
@@ -144,80 +305,280 @@ export function LoginPage() {
         </div>
 
         <div className="tg-card p-5">
-          <form onSubmit={submit} noValidate>
-            {error ? (
-              <InlineAlert tone="danger" className="mb-4">
-                {error}
-              </InlineAlert>
-            ) : null}
+          {error ? (
+            <InlineAlert tone="danger" className="mb-4">
+              {error}
+            </InlineAlert>
+          ) : null}
 
-            {handoff ? (
-              <InlineAlert tone="info" className="mb-4">
-                Sign in to open <strong>{routerSlug}</strong>. You are signing in here; the
-                router gets its own short-lived session and never sees this cookie.
-              </InlineAlert>
-            ) : null}
+          {handoff ? (
+            <InlineAlert tone="info" className="mb-4">
+              Sign in to open <strong>{routerSlug}</strong>. You are signing in here; the
+              router gets its own short-lived session and never sees this cookie.
+            </InlineAlert>
+          ) : null}
 
-            {retryAfter !== null ? (
-              <InlineAlert tone="warning" title="Too many sign-in attempts" className="mb-4">
-                For security, this address is temporarily locked. Try again in{' '}
-                <strong className="tabular-nums text-warning">{retryAfter}s</strong>.
-              </InlineAlert>
-            ) : null}
+          {retryAfter !== null ? (
+            <InlineAlert tone="warning" title="Too many sign-in attempts" className="mb-4">
+              For security, this address is temporarily locked. Try again in{' '}
+              <strong className="tabular-nums text-warning">{retryAfter}s</strong>.
+            </InlineAlert>
+          ) : null}
 
-            <div className="space-y-3.5">
-              <TextField
-                ref={usernameRef}
-                label="Username"
-                name="username"
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                error={fieldError.username}
-                disabled={submitting}
-              />
-
-              <div>
-                <div className="relative">
-                  <TextField
-                    label="Password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    error={fieldError.password}
-                    disabled={submitting}
-                    className="[&_input]:pr-9"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    aria-pressed={showPassword}
-                    className="absolute right-2 top-[30px] rounded p-1 text-muted transition-colors hover:text-text"
-                  >
-                    <Icon name={showPassword ? 'eye-off' : 'eye'} size={14} />
-                  </button>
+          {mfa ? (
+            <form onSubmit={verifyCode} noValidate>
+              <div className="mb-3 flex items-start gap-2">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded border border-accent/35 bg-accent/10 text-accent">
+                  <Icon name="shield" size={14} />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-xs font-medium text-text">Two-factor verification</h2>
+                  <p className="mt-0.5 text-2xs leading-relaxed text-muted">
+                    Signed in as <span className="font-medium text-text">{username.trim()}</span>. Confirm
+                    it is you to finish signing in.
+                  </p>
                 </div>
               </div>
-            </div>
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              className="mt-5 w-full justify-center"
-              loading={submitting}
-              disabled={retryAfter !== null}
-            >
-              {submitting ? 'Signing in…' : 'Sign in'}
-            </Button>
-          </form>
+              {canTotp && mfaMode === 'totp' ? (
+                <div className="space-y-3">
+                  <TextField
+                    ref={codeRef}
+                    label="Authenticator code"
+                    name="totp_code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                    placeholder="000000"
+                    maxLength={6}
+                    value={code}
+                    error={fieldError.code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/gu, '').slice(0, 6))}
+                    disabled={submitting || retryAfter !== null}
+                    hint="Six digits from your authenticator app."
+                  />
+                </div>
+              ) : null}
+
+              {canRecovery && (!canTotp || codeFormMode === 'recovery') ? (
+                <div className="space-y-3">
+                  <TextField
+                    ref={mfaMode === 'recovery' ? codeRef : undefined}
+                    label="Recovery code"
+                    name="recovery_code"
+                    autoComplete="one-time-code"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    required
+                    value={code}
+                    error={fieldError.code}
+                    onChange={(e) => setCode(e.target.value)}
+                    disabled={submitting || retryAfter !== null}
+                    hint="One of the single-use codes you saved when setting up two-factor authentication."
+                  />
+                </div>
+              ) : null}
+
+              {canCode ? (
+                <>
+                  <Button
+                    type="submit"
+                    variant={canPasskey ? 'secondary' : 'primary'}
+                    size="lg"
+                    className="mt-4 w-full justify-center"
+                    loading={submitting}
+                    disabled={retryAfter !== null}
+                  >
+                    {submitting ? 'Verifying…' : 'Verify and sign in'}
+                  </Button>
+
+                  {canTotp && canRecovery ? (
+                <button
+                  type="button"
+                  className="mt-3 w-full text-center text-2xs text-muted underline-offset-2 hover:text-text hover:underline"
+                  onClick={() => {
+                    setMfaMode(codeFormMode === 'totp' ? 'recovery' : 'totp')
+                    setCode('')
+                    setFieldError({})
+                    setError(null)
+                  }}
+                >
+                  {codeFormMode === 'totp' ? 'Use a recovery code instead' : 'Use your authenticator app instead'}
+                </button>
+                  ) : null}
+                </>
+              ) : null}
+
+              {canPasskey ? (
+                <>
+                  <div className="my-4 flex items-center gap-3">
+                    <span className="h-px flex-1 bg-border" />
+                    <span className="text-2xs uppercase tracking-wide text-faint">or</span>
+                    <span className="h-px flex-1 bg-border" />
+                  </div>
+                  {!passkeySupported ? (
+                    <InlineAlert tone="warning" className="mb-3">
+                      {PASSKEY_UNSUPPORTED_MESSAGE}
+                    </InlineAlert>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    icon="key"
+                    className="w-full justify-center"
+                    loading={submitting}
+                    disabled={retryAfter !== null || !passkeySupported}
+                    onClick={() => void verifyWithPasskey()}
+                  >
+                    Sign in with a passkey
+                  </Button>
+                </>
+              ) : null}
+
+              <button
+                type="button"
+                className="mt-3 w-full text-center text-2xs text-muted underline-offset-2 hover:text-text hover:underline"
+                onClick={() => {
+                  resetToPasswordStep()
+                  setError(null)
+                }}
+                disabled={submitting}
+              >
+                Use a different account
+              </button>
+            </form>
+          ) : (
+            <>
+              <div className="mb-4 flex rounded border border-border bg-surface-2 p-0.5" role="tablist" aria-label="Sign-in method">
+                {(['password', 'passkey'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === m}
+                    onClick={() => switchMode(m)}
+                    disabled={submitting}
+                    className={
+                      mode === m
+                        ? 'flex flex-1 items-center justify-center gap-1.5 rounded-sm bg-surface px-2 py-1.5 text-2xs font-medium text-text shadow-sm'
+                        : 'flex flex-1 items-center justify-center gap-1.5 rounded-sm px-2 py-1.5 text-2xs font-medium text-muted transition-colors hover:text-text'
+                    }
+                  >
+                    <Icon name={m === 'password' ? 'user' : 'key'} size={12} />
+                    {m === 'password' ? 'Password' : 'Sign in with a passkey'}
+                  </button>
+                ))}
+              </div>
+
+              {mode === 'passkey' ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void signInWithPasskey()
+                  }}
+                  noValidate
+                >
+                  {!passkeySupported ? (
+                    <InlineAlert tone="warning" title="Passkeys are not available here" className="mb-4">
+                      Passkeys require HTTPS (or localhost) and a modern browser. Use your password
+                      on this device, or open the panel over a secure connection.
+                    </InlineAlert>
+                  ) : (
+                    <p className="mb-3 text-2xs leading-relaxed text-muted">
+                      No password needed. Enter your username, then approve the prompt with your
+                      device&apos;s passkey (Touch ID, Windows Hello, a security key or your phone).
+                    </p>
+                  )}
+
+                  <div className="space-y-3.5">
+                    <TextField
+                      ref={usernameRef}
+                      label="Username"
+                      name="username"
+                      autoComplete="username webauthn"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      error={fieldError.username}
+                      disabled={submitting}
+                    />
+                  </div>
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    icon="key"
+                    className="mt-5 w-full justify-center"
+                    loading={submitting}
+                    disabled={retryAfter !== null || !passkeySupported}
+                  >
+                    {submitting ? 'Waiting for passkey…' : 'Sign in with a passkey'}
+                  </Button>
+                </form>
+              ) : (
+                <form onSubmit={submit} noValidate>
+                  <div className="space-y-3.5">
+                    <TextField
+                      ref={usernameRef}
+                      label="Username"
+                      name="username"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      error={fieldError.username}
+                      disabled={submitting}
+                    />
+
+                    <div>
+                      <div className="relative">
+                        <TextField
+                          label="Password"
+                          name="password"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          error={fieldError.password}
+                          disabled={submitting}
+                          className="[&_input]:pr-9"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          aria-pressed={showPassword}
+                          className="absolute right-2 top-[30px] rounded p-1 text-muted transition-colors hover:text-text"
+                        >
+                          <Icon name={showPassword ? 'eye-off' : 'eye'} size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    className="mt-5 w-full justify-center"
+                    loading={submitting}
+                    disabled={retryAfter !== null}
+                  >
+                    {submitting ? 'Signing in…' : 'Sign in'}
+                  </Button>
+                </form>
+              )}
+            </>
+          )}
         </div>
 
         <p className="mt-5 text-center text-2xs leading-relaxed text-faint">

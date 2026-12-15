@@ -75,6 +75,17 @@ States:
 - **redirect** - signing in from a deep link returns you to the route you asked
   for, not to the dashboard.
 
+**Second factor** - when the account enrolled MFA, the password step returns a challenge
+and the card swaps to step 2 instead of signing in. The operator can enter a 6-digit
+authenticator code, switch to a recovery code, or use a registered passkey; the method
+buttons come from the server's `methods` list. A `429` countdown and an `mfa_expired`
+message (offer step 1 again) are handled on both steps.
+
+**Passkey-only sign-in** - a "Sign in with a passkey" tab asks for the username, then
+runs the WebAuthn prompt without a password. Browsers without WebAuthn or without a
+secure context see an inline explanation (HTTPS or localhost is required) instead of a
+dead button.
+
 ### 5.2 Hosts
 
 Four KPI cards, a filter toolbar, a dense table, a footer with page size and
@@ -175,6 +186,11 @@ CSV export writes the rows currently on screen.
 
 **Account** - identity card with role, change-password form (current, new,
 repeat, with a strength meter and match validation), and an appearance picker.
+Below it sits the **MFA** card: TOTP status with setup (QR code, manual secret, confirm
+code), enable/disable and regenerate-recovery-codes actions, plus the passkey list
+(name, added, last used) with add and remove. Every sensitive action re-asks for the
+current password in a modal; the recovery codes are shown once after TOTP enrolment and
+cannot be dismissed by clicking the backdrop.
 **Users** (admin only) - table with role, status, last sign-in, per-row menu to
 edit, disable or delete; your own row cannot disable or delete itself, and the
 menu says why.

@@ -29,6 +29,10 @@ import type {
   CreateUserInput,
   InstallScript,
   PanelConfig,
+  LoginResult,
+  MfaStatus,
+  PasskeyOptions,
+  RecoveryCodesResult,
   Role,
   Router,
   RouterCreated,
@@ -36,9 +40,12 @@ import type {
   RouterStatus,
   Session,
   Stats,
+  TotpEnableResult,
+  TotpSetup,
   UpdateUserInput,
   User,
   UserRouterGrantList,
+  WebAuthnCredential,
 } from './types'
 
 export class ApiError extends Error {
@@ -237,7 +244,7 @@ export const api = {
   me: (signal?: AbortSignal) => request<Session>('/api/auth/me', { signal, allow401: true }),
 
   login: (username: string, password: string) =>
-    request<Session>('/api/auth/login', { method: 'POST', body: { username, password }, allow401: true }),
+    request<LoginResult>('/api/auth/login', { method: 'POST', body: { username, password }, allow401: true }),
 
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
 
@@ -246,6 +253,82 @@ export const api = {
       method: 'POST',
       body: { current_password: currentPassword, new_password: newPassword },
     }),
+
+  // multi-factor authentication --------------------------------------
+  // The verify calls run before any session cookie exists, so a 401 here is a failed
+  // challenge, not an expired session: allow401 keeps the auth store untouched.
+  mfaStatus: (signal?: AbortSignal) => request<MfaStatus>('/api/auth/mfa', { signal }),
+
+  mfaVerifyTotp: (challengeToken: string, code: string) =>
+    request<Session>('/api/auth/mfa/verify/totp', {
+      method: 'POST',
+      body: { challenge_token: challengeToken, code },
+      allow401: true,
+    }),
+
+  mfaVerifyRecovery: (challengeToken: string, code: string) =>
+    request<Session>('/api/auth/mfa/verify/recovery', {
+      method: 'POST',
+      body: { challenge_token: challengeToken, code },
+      allow401: true,
+    }),
+
+  mfaPasskeyOptions: (challengeToken: string) =>
+    request<PasskeyOptions>('/api/auth/mfa/passkey/options', {
+      method: 'POST',
+      body: { challenge_token: challengeToken },
+      allow401: true,
+    }),
+
+  mfaPasskeyVerify: (challengeToken: string, credential: unknown) =>
+    request<Session>('/api/auth/mfa/passkey/verify', {
+      method: 'POST',
+      body: { challenge_token: challengeToken, credential },
+      allow401: true,
+    }),
+
+  /** Passwordless: no password is sent; the passkey assertion is the whole credential. */
+  passkeyOptions: (username: string) =>
+    request<PasskeyOptions>('/api/auth/passkey/options', {
+      method: 'POST',
+      body: { username },
+      allow401: true,
+    }),
+
+  passkeyVerify: (challengeToken: string, credential: unknown) =>
+    request<Session>('/api/auth/passkey/verify', {
+      method: 'POST',
+      body: { challenge_token: challengeToken, credential },
+      allow401: true,
+    }),
+
+  totpSetup: (password: string) =>
+    request<TotpSetup>('/api/auth/mfa/totp/setup', { method: 'POST', body: { password } }),
+
+  totpEnable: (code: string) =>
+    request<TotpEnableResult>('/api/auth/mfa/totp/enable', { method: 'POST', body: { code } }),
+
+  totpDisable: (password: string) =>
+    request<void>('/api/auth/mfa/totp/disable', { method: 'POST', body: { password } }),
+
+  recoveryRegenerate: (password: string) =>
+    request<RecoveryCodesResult>('/api/auth/mfa/recovery/regenerate', { method: 'POST', body: { password } }),
+
+  registerPasskeyOptions: (password: string) =>
+    request<PasskeyOptions>('/api/auth/mfa/passkeys/register/options', {
+      method: 'POST',
+      body: { password },
+    }),
+
+  registerPasskeyVerify: (challengeToken: string, credential: unknown, name: string) =>
+    request<WebAuthnCredential>('/api/auth/mfa/passkeys/register/verify', {
+      method: 'POST',
+      body: { challenge_token: challengeToken, credential, name },
+    }),
+
+  // DELETE carries a JSON body on purpose: the server re-checks the current password.
+  deletePasskey: (id: number, password: string) =>
+    request<void>(`/api/auth/mfa/passkeys/${id}`, { method: 'DELETE', body: { password } }),
 
   // routers ----------------------------------------------------------
   listRouters: (params: { status?: string; q?: string } = {}, signal?: AbortSignal) =>
@@ -358,6 +441,20 @@ export function friendlyMessage(err: unknown): string {
       return 'Cannot reach the panel. Check that the server is running and your network is up.'
     case 'invalid_credentials':
       return 'Wrong username or password.'
+    case 'mfa_failed':
+      return err.message || 'That code is not valid. Check it and try again.'
+    case 'mfa_expired':
+      return 'Your sign-in attempt expired. Start again.'
+    case 'passkey_failed':
+      return err.message || 'That passkey could not be verified. Try again or use another method.'
+    case 'totp_not_setup':
+      return 'Authenticator-app sign-in is not set up for this account yet. Start over and use another method.'
+    case 'passkey_registration_failed':
+      return 'The passkey could not be registered. Try again, or use a different authenticator.'
+    case 'totp_already_enabled':
+      return 'An authenticator app is already set up for this account.'
+    case 'passkey_exists':
+      return 'This passkey is already registered.'
     case 'rate_limited':
       return `Too many attempts. Try again in ${err.retryAfter ?? DEFAULT_RETRY_AFTER} seconds.`
     case 'csrf_failed':

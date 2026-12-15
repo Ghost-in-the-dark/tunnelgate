@@ -103,6 +103,23 @@ grant on top would be theatre. `viewer` is the role grants exist for - see
 }
 ```
 
+When the account has a second factor enrolled (an authenticator app, a passkey, or both), the
+password alone is **not** a login: the response is instead a challenge and no session cookie is
+set. The second step completes the sign-in:
+
+```json
+{
+  "mfa_required": true,
+  "challenge_token": "<opaque>",
+  "methods": ["totp", "passkey", "recovery"],
+  "expires_at": "2026-12-15T17:05:00Z"
+}
+```
+
+`methods` lists what the account can use; `challenge_token` is single-use, lives 5 minutes and is
+burned after 5 failed attempts. The challenge is bound to the password step, so it cannot be used
+for a passwordless sign-in.
+
 Sets **two** cookies:
 
 ```
@@ -149,6 +166,72 @@ guessing.
 ```
 
 Rehashes and revokes **every other** session of that user. → `204`.
+
+---
+
+### Multi-factor authentication
+
+Accounts can enrol an authenticator app (TOTP), one or more passkeys (WebAuthn), or both.
+Enrolment is optional and per account. When any factor is enrolled, `POST /api/auth/login`
+answers with an MFA challenge (documented above) instead of a session.
+
+**Second step for a password sign-in** (all set the session cookies on success):
+
+| Route | Body | Result |
+|---|---|---|
+| `POST /api/auth/mfa/verify/totp` | `{challenge_token, code}` | `200` `SessionOut` |
+| `POST /api/auth/mfa/verify/recovery` | `{challenge_token, code}` | `200` `SessionOut` |
+| `POST /api/auth/mfa/passkey/options` | `{challenge_token}` | `200` `{challenge_token, options}` |
+| `POST /api/auth/mfa/passkey/verify` | `{challenge_token, credential}` | `200` `SessionOut` |
+
+`code` for TOTP is 6 digits (30 s period, one step of clock skew accepted; a step already used for
+a sign-in or enrolment is refused). A recovery code is single use. `options` is the WebAuthn
+`PublicKeyCredentialRequestOptions` object (top-level `challenge`, `rpId`, `allowCredentials`).
+Errors: `401 mfa_failed`, `401 mfa_expired` (expired or burned challenge), `400 totp_not_setup`,
+`400 passkey_not_registered`, `429 rate_limited`.
+
+**Passwordless sign-in with a passkey** (the username alone is enough; no password is checked):
+
+| Route | Body | Result |
+|---|---|---|
+| `POST /api/auth/passkey/options` | `{username}` | `200` `{challenge_token, options}` |
+| `POST /api/auth/passkey/verify` | `{challenge_token, credential}` | `200` `SessionOut` |
+
+Unknown accounts, disabled accounts and accounts without a passkey all get the same `400
+passkey_not_registered` answer, so the endpoint is not a username-existence oracle. The challenge
+is bound to the `passkey_login` purpose and the returned `allowCredentials` names only that
+account's keys.
+
+**Managing factors** (session + CSRF; `password` is the account's current password, checked again
+before every change; wrong password → `403 invalid_credentials`):
+
+| Route | Body | Result |
+|---|---|---|
+| `GET /api/auth/mfa` | — | `200` `MfaStatusOut` |
+| `POST /api/auth/mfa/totp/setup` | `{password}` | `200` `{secret, otpauth_uri, qr_svg}` |
+| `POST /api/auth/mfa/totp/enable` | `{code}` | `200` `{enabled, recovery_codes}` |
+| `POST /api/auth/mfa/totp/disable` | `{password}` | `204` |
+| `POST /api/auth/mfa/recovery/regenerate` | `{password}` | `200` `{recovery_codes}` |
+| `POST /api/auth/mfa/passkeys/register/options` | `{password}` | `200` `{challenge_token, options}` |
+| `POST /api/auth/mfa/passkeys/register/verify` | `{challenge_token, credential, name}` | `200` `WebAuthnCredentialOut` |
+| `DELETE /api/auth/mfa/passkeys/{id}` | `{password}` | `204` |
+
+`GET /api/auth/mfa` → `{"enabled": true, "totp_enabled": true, "passkeys": [...],
+"recovery_codes_remaining": 9}` where each passkey carries `id`, `name`, `created_at`,
+`last_used_at` and `transports`.
+
+`totp/setup` returns the secret, the `otpauth://` URI and a data-URI SVG QR code; TOTP stays
+disabled until `totp/enable` verifies a code, and enabling it issues 10 recovery codes exactly
+once. `passkeys/register/options` returns WebAuthn `PublicKeyCredentialCreationOptions` (`rp`,
+`user`, `challenge`, `pubKeyCredParams`, `excludeCredentials`, ...). The `verify` route stores the
+credential key `id` (base64url), `name`, `created_at`, `last_used_at` and `transports`.
+
+Additional errors: `409 totp_already_enabled`, `400 totp_not_setup`, `400 mfa_not_enabled`,
+`409 passkey_exists`, `401 passkey_registration_failed`, `404 not_found`.
+
+WebAuthn's relying-party ID and expected origin come from `TUNNELGATE_PUBLIC_URL` (the public
+origin the panel is served from); the browser must reach the panel over HTTPS (WebAuthn requires
+a secure context, `localhost` excepted).
 
 ---
 
@@ -595,6 +678,9 @@ Actions: `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password`, `rou
 `luci.open`, `console.start`, `console.open`, `console.close`, `console.terminate`,
 `console.host_key.cleared`, `user.create`, `user.update`, `user.delete`,
 `user.grants.update`, `user.grants.revoke`,
+`auth.mfa_required`, `auth.mfa_failed`, `auth.mfa_setup_started`, `auth.mfa_totp_enabled`,
+`auth.mfa_totp_disabled`, `auth.mfa_recovery_regenerated`, `auth.passkey_challenge`,
+`auth.passkey_registered`, `auth.passkey_deleted`,
 `settings.agent_endpoint.save`,
 `settings.agent_endpoint.reset`, `settings.agent_endpoint.test`.
 
@@ -848,7 +934,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
- "version": "1.4.1",
+ "version": "1.5.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

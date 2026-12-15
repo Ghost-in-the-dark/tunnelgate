@@ -8,6 +8,24 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.5.0] - 2026-12-15
+
+### Added
+
+- **Multi-factor authentication: TOTP, passkeys (WebAuthn) and recovery codes.** Accounts can
+  enrol an authenticator app and/or one or more passkeys under Settings → Account. When a factor
+  is enrolled, `POST /api/auth/login` returns an MFA challenge instead of a session; the second
+  step accepts a 6-digit TOTP code, a single-use recovery code or a passkey assertion. Enabling
+  TOTP issues ten recovery codes once; they can be regenerated. Deleting a passkey, disabling
+  TOTP and regenerating recovery codes all re-check the current password. Challenges live five
+  minutes, are bound to the password step and are burned after five failed attempts.
+- **Passwordless sign-in with a passkey.** The login page has a "Sign in with a passkey" mode:
+  the username is enough, no password is verified. Unknown accounts, disabled accounts and
+  accounts with no passkey all get the same 400 answer, so the flow is not a username oracle.
+- New dependency: `webauthn>=3.0,<4.0` (py_webauthn) and `segno>=1.6,<2.0` for the TOTP QR.
+  Four new tables (`user_totp`, `webauthn_credentials`, `recovery_codes`, `mfa_challenges`)
+  are created by `init-db` / startup `create_all`; no ALTER TABLE is required.
+
 ## [1.4.1] - 2026-12-15
 
 ### Fixed

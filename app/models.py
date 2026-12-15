@@ -317,3 +317,72 @@ class AuditLog(Base):
     ip: Mapped[str | None] = mapped_column(String(64), default=None)
     user_agent: Mapped[str | None] = mapped_column(String(255), default=None)
     detail: Mapped[str | None] = mapped_column(Text, default=None)
+
+
+# --------------------------------------------------------------------------- MFA
+class UserTotp(Base):
+    """One TOTP authenticator per account. The shared secret is encrypted at rest with the
+    panel's master key (the same mechanism as console keys), never stored in plaintext."""
+
+    __tablename__ = "user_totp"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    secret_encrypted: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_used_step: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class WebAuthnCredential(Base):
+    """A registered passkey. The public key is not secret; the private key never leaves the
+    authenticator. credential_id is the base64url form the browser returns."""
+
+    __tablename__ = "webauthn_credentials"
+    __table_args__ = (UniqueConstraint("credential_id", name="uq_webauthn_credential_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    credential_id: Mapped[str] = mapped_column(String(512))
+    public_key: Mapped[str] = mapped_column(Text)  # base64
+    sign_count: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(64), default="Passkey")
+    transports: Mapped[list] = mapped_column(JSON, default=list)
+    aaguid: Mapped[str | None] = mapped_column(String(64), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class RecoveryCode(Base):
+    """One-time recovery codes; only a hash of each normalised code is stored."""
+
+    __tablename__ = "recovery_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class MfaChallenge(Base):
+    """A short-lived, single-use challenge row tying a login step (or a passkey ceremony) to
+    one user. Stored server-side so a challenge cannot be replayed from a stolen token and so
+    it survives a restart; the token itself is stored hashed, as panel sessions are."""
+
+    __tablename__ = "mfa_challenges"
+    __table_args__ = (Index("ix_mfa_challenges_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    username: Mapped[str | None] = mapped_column(String(64), default=None)
+    purpose: Mapped[str] = mapped_column(String(32), default="login")
+    method: Mapped[str] = mapped_column(String(16), default="totp")
+    challenge: Mapped[str | None] = mapped_column(String(512), default=None)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

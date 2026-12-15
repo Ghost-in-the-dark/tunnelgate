@@ -30,6 +30,100 @@ export interface Session {
   expires_at: string | null
 }
 
+/** One second factor the server accepts for a password sign-in. */
+export type MfaMethod = 'totp' | 'passkey' | 'recovery'
+
+/**
+ * 200 body of POST /api/auth/login when the account has a second factor enabled.
+ *
+ * No session exists yet: the session cookies stay unset until a verify endpoint answers with
+ * a Session. `challenge_token` ties the follow-up code/passkey call to this sign-in.
+ */
+export interface MfaRequired {
+  mfa_required: true
+  challenge_token: string
+  methods: MfaMethod[]
+  expires_at: string | null
+}
+
+export type LoginResult = Session | MfaRequired
+
+/** One registered passkey, as the MFA status and registration endpoints return it. */
+export interface WebAuthnCredential {
+  id: number
+  name: string
+  created_at: string | null
+  last_used_at: string | null
+  transports: string[] | null
+}
+
+/** 200 body of GET /api/auth/mfa. */
+export interface MfaStatus {
+  enabled: boolean
+  totp_enabled: boolean
+  passkeys: WebAuthnCredential[]
+  recovery_codes_remaining: number
+}
+
+/** 200 body of POST /api/auth/mfa/totp/setup. qr_svg is a data:image/svg+xml URI. */
+export interface TotpSetup {
+  secret: string
+  otpauth_uri: string
+  qr_svg: string
+}
+
+/** 200 body of POST /api/auth/mfa/totp/enable. Recovery codes are returned once. */
+export interface TotpEnableResult {
+  enabled: boolean
+  recovery_codes: string[]
+}
+
+/** 200 body of POST /api/auth/mfa/recovery/regenerate. Codes are returned once. */
+export interface RecoveryCodesResult {
+  recovery_codes: string[]
+}
+
+/** A WebAuthn challenge token plus the options JSON to feed navigator.credentials. */
+export interface PasskeyOptions {
+  challenge_token: string
+  options: Record<string, unknown>
+}
+
+/** Serialized AuthenticatorAttestationResponse (registration). */
+export interface SerializedRegistrationResponse {
+  clientDataJSON: string
+  attestationObject: string
+  /** From AuthenticatorAttestationResponse.getTransports() when the browser exposes it. */
+  transports?: string[]
+}
+
+/** Serialized PublicKeyCredential from navigator.credentials.create. */
+export interface SerializedRegistrationCredential {
+  id: string
+  rawId: string
+  type: string
+  response: SerializedRegistrationResponse
+  clientExtensionResults?: Record<string, unknown>
+}
+
+/** Serialized AuthenticatorAssertionResponse (authentication). */
+export interface SerializedAuthenticationResponse {
+  clientDataJSON: string
+  authenticatorData: string
+  signature: string
+  /** Present for discoverable credentials; omitted when the browser returns null. */
+  userHandle?: string
+}
+
+/** Serialized PublicKeyCredential from navigator.credentials.get. */
+export interface SerializedAuthenticationCredential {
+  id: string
+  rawId: string
+  type: string
+  response: SerializedAuthenticationResponse
+  clientExtensionResults?: Record<string, unknown>
+}
+
 export interface Router {
   id: string
   name: string

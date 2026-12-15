@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, fieldErrors, friendlyMessage } from '../lib/api'
+import { ApiError, api, fieldErrors, friendlyMessage } from '../lib/api'
 import type {
   AgentEndpointInput,
   AgentEndpointResult,
@@ -9,10 +9,17 @@ import type {
   PanelConfig,
   Role,
   User,
+  WebAuthnCredential,
 } from '../lib/types'
 import { useAuth, useLocalStorage } from '../lib/hooks'
 import { cn } from '../lib/cn'
+import { copyText } from '../lib/clipboard'
 import { absoluteTime, relativeTime } from '../lib/format'
+import {
+  PASSKEY_UNSUPPORTED_MESSAGE,
+  createPasskey,
+  isPasskeySupported,
+} from '../lib/webauthn'
 import { TopBar } from '../components/AppShell'
 import { Badge } from '../components/Badge'
 import { Button } from '../components/Button'
@@ -272,6 +279,8 @@ function AccountTab() {
           ))}
         </div>
       </section>
+
+      <MfaSection />
     </div>
   )
 }
@@ -303,6 +312,620 @@ function StrengthMeter({ score }: { score: 0 | 1 | 2 | 3 | 4 }) {
         {labels[score]}
       </span>
     </div>
+  )
+}
+
+/* ------------------------------------------------------- mfa */
+type MfaDialog = 'totp' | 'add-passkey' | 'remove-passkey' | 'disable-totp' | 'regenerate' | null
+
+function normalizeRecoveryCodes(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((c): c is string => typeof c === 'string')
+}
+
+function MfaSection() {
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const statusQuery = useQuery({ queryKey: ['mfa'], queryFn: ({ signal }) => api.mfaStatus(signal) })
+  const status = statusQuery.data
+  const passkeySupported = useMemo(() => isPasskeySupported(), [])
+
+  const [dialog, setDialog] = useState<MfaDialog>(null)
+  const [removing, setRemoving] = useState<WebAuthnCredential | null>(null)
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
+  const [recoveryShownFor, setRecoveryShownFor] = useState<'totp' | 'regenerate' | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
+  const [password, setPassword] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [passkeyName, setPasskeyName] = useState('')
+  const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string; qr_svg: string } | null>(null)
+
+  const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['mfa'] })
+
+  const closeDialog = () => {
+    setDialog(null)
+    setRemoving(null)
+    setFormError(null)
+    setPassword('')
+    setTotpCode('')
+    setPasskeyName('')
+    setSetup(null)
+  }
+
+  const describeErr = (err: unknown): string => {
+    if (err instanceof Error && err.message === PASSKEY_UNSUPPORTED_MESSAGE) return err.message
+    // In MFA management the only endpoint that answers 403 invalid_credentials is the
+    // current-password re-check; saying "Wrong username or password" here would mislead.
+    if (err instanceof ApiError && err.code === 'invalid_credentials') {
+      return 'Current password is incorrect.'
+    }
+    return friendlyMessage(err)
+  }
+
+  const setupMutation = useMutation({
+    mutationFn: (pw: string) => api.totpSetup(pw),
+    onSuccess: (result) => {
+      setSetup(result)
+      setPassword('')
+      setFormError(null)
+      invalidate()
+    },
+    onError: (err) => setFormError(describeErr(err)),
+  })
+
+  const enableMutation = useMutation({
+    mutationFn: (code: string) => api.totpEnable(code),
+    onSuccess: (result) => {
+      const codes = normalizeRecoveryCodes(result.recovery_codes)
+      setRecoveryCodes(codes)
+      setRecoveryShownFor('totp')
+      setDialog(null)
+      setSetup(null)
+      setTotpCode('')
+      setPassword('')
+      setFormError(null)
+      toast.success('Authenticator app enabled. Save your recovery codes now.')
+      invalidate()
+    },
+    onError: (err) => setFormError(describeErr(err)),
+  })
+
+  const disableMutation = useMutation({
+    mutationFn: (pw: string) => api.totpDisable(pw),
+    onSuccess: () => {
+      closeDialog()
+      toast.success('Authenticator app disabled.')
+      invalidate()
+    },
+    onError: (err) => setFormError(describeErr(err)),
+  })
+
+  const regenerateMutation = useMutation({
+    mutationFn: (pw: string) => api.recoveryRegenerate(pw),
+    onSuccess: (result) => {
+      setRecoveryCodes(normalizeRecoveryCodes(result.recovery_codes))
+      setRecoveryShownFor('regenerate')
+      closeDialog()
+      invalidate()
+    },
+    onError: (err) => setFormError(describeErr(err)),
+  })
+
+  const addPasskeyMutation = useMutation({
+    mutationFn: async (input: { password: string; name: string }) => {
+      if (!passkeySupported) throw new Error(PASSKEY_UNSUPPORTED_MESSAGE)
+      const challenge = await api.registerPasskeyOptions(input.password)
+      let credential
+      try {
+        credential = await createPasskey(challenge.options)
+      } catch (err) {
+        if (err instanceof Error) throw err
+        throw new Error('Passkey creation was cancelled or failed. Try again.')
+      }
+      return api.registerPasskeyVerify(challenge.challenge_token, credential, input.name)
+    },
+    onSuccess: (credential) => {
+      closeDialog()
+      toast.success(`Passkey ${credential.name ? `"${credential.name}" ` : ''}added. You can now use it to sign in.`)
+      invalidate()
+    },
+    onError: (err) => setFormError(describeErr(err)),
+  })
+
+  const removePasskeyMutation = useMutation({
+    mutationFn: (input: { id: number; password: string }) => api.deletePasskey(input.id, input.password),
+    onSuccess: () => {
+      const name = removing?.name
+      closeDialog()
+      toast.success(name ? `Passkey "${name}" removed.` : 'Passkey removed.')
+      invalidate()
+    },
+    onError: (err) => setFormError(describeErr(err)),
+  })
+
+  return (
+    <>
+      <section className="tg-card p-3.5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-xs font-medium text-text">Multi-factor authentication</h2>
+            <p className="mt-0.5 text-2xs leading-relaxed text-muted">
+              With a second factor enabled, signing in with your password needs a code or passkey
+              next. Sign-in also accepts a passkey on its own, without typing your password.
+            </p>
+          </div>
+          {status?.enabled ? (
+            <Badge tone="success" icon="shield">
+              Enabled
+            </Badge>
+          ) : (
+            <Badge tone="neutral">Off</Badge>
+          )}
+        </div>
+
+        {statusQuery.isLoading ? (
+          <div className="mt-3 space-y-2">
+            <Skeleton className="h-5 w-full" />
+            <Skeleton className="h-5 w-2/3" />
+          </div>
+        ) : statusQuery.error ? (
+          <InlineAlert tone="danger" className="mt-3" title="Could not load multi-factor status">
+            {friendlyMessage(statusQuery.error)}{' '}
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-text"
+              onClick={() => void statusQuery.refetch()}
+            >
+              Retry
+            </button>
+          </InlineAlert>
+        ) : status ? (
+          <div className="mt-3 space-y-4">
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-2xs font-medium text-text">Authenticator app (TOTP)</h3>
+                  {status.totp_enabled ? (
+                    <Badge tone="success">On</Badge>
+                  ) : (
+                    <Badge tone="neutral">Off</Badge>
+                  )}
+                </div>
+                {status.totp_enabled ? (
+                  <Button size="sm" variant="ghost" icon="trash" onClick={() => setDialog('disable-totp')}>
+                    Disable
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="secondary" icon="shield" onClick={() => setDialog('totp')}>
+                    Set up authenticator app
+                  </Button>
+                )}
+              </div>
+              <p className="mt-1 text-2xs leading-relaxed text-muted">
+                {status.totp_enabled
+                  ? 'A 6-digit code from your authenticator app is required after your password.'
+                  : 'Use a TOTP app (1Password, Google Authenticator, Aegis) to get a 6-digit code.'}
+              </p>
+            </div>
+
+            <div className="border-t border-border pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-2xs font-medium text-text">Passkeys</h3>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="key"
+                  onClick={() => setDialog('add-passkey')}
+                  disabled={!passkeySupported}
+                >
+                  Add passkey
+                </Button>
+              </div>
+              {!passkeySupported ? (
+                <InlineAlert tone="warning" className="mt-2">
+                  {PASSKEY_UNSUPPORTED_MESSAGE}
+                </InlineAlert>
+              ) : null}
+              {status.passkeys.length === 0 ? (
+                <p className="mt-2 text-2xs leading-relaxed text-muted">
+                  No passkeys registered. Add one to sign in with Touch ID, Windows Hello,
+                  a security key or your phone.
+                </p>
+              ) : (
+                <ul className="mt-2 divide-y divide-border rounded border border-border">
+                  {status.passkeys.map((pk) => (
+                    <li key={pk.id} className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-2xs font-medium text-text">{pk.name}</div>
+                        <div className="mt-0.5 text-3xs text-muted">
+                          Added {absoluteTime(pk.created_at)}
+                          {pk.last_used_at
+                            ? ` · last used ${relativeTime(pk.last_used_at)}`
+                            : ' · never used'}
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon="trash"
+                        onClick={() => {
+                          setRemoving(pk)
+                          setDialog('remove-passkey')
+                          setFormError(null)
+                          setPassword('')
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="border-t border-border pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-2xs font-medium text-text">Recovery codes</h3>
+                  <p className="mt-0.5 text-2xs text-muted">
+                    {status.recovery_codes_remaining === 0
+                      ? 'No recovery codes left. Regenerate a new set.'
+                      : `${status.recovery_codes_remaining} unused code${status.recovery_codes_remaining === 1 ? '' : 's'} remaining.`}
+                    {' '}Each code works once to sign in when you cannot use your other factors.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="refresh"
+                  onClick={() => setDialog('regenerate')}
+                  disabled={!status.totp_enabled}
+                >
+                  Regenerate
+                </Button>
+              </div>
+              {!status.totp_enabled ? (
+                <p className="mt-1 text-2xs text-faint">
+                  Recovery codes are created when you enable an authenticator app.
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {/* TOTP setup: password -> QR + secret -> confirm code */}
+      <Modal
+        open={dialog === 'totp'}
+        onClose={closeDialog}
+        title="Set up an authenticator app"
+        description="Scan the QR code or enter the secret, then confirm with a 6-digit code."
+        size="md"
+        footer={
+          setup ? (
+            <>
+              <Button
+                onClick={() => {
+                  closeDialog()
+                  toast.info('Authenticator app setup cancelled.')
+                }}
+                disabled={enableMutation.isPending}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                icon="check"
+                loading={enableMutation.isPending}
+                disabled={!/^\d{6}$/.test(totpCode.trim())}
+                onClick={() => enableMutation.mutate(totpCode.trim())}
+              >
+                Enable authenticator
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={closeDialog} disabled={setupMutation.isPending}>Cancel</Button>
+              <Button
+                variant="primary"
+                loading={setupMutation.isPending}
+                disabled={!password}
+                onClick={() => setupMutation.mutate(password)}
+              >
+                Continue
+              </Button>
+            </>
+          )
+        }
+      >
+        {formError ? (
+          <InlineAlert tone="danger" className="mb-3">
+            {formError}
+          </InlineAlert>
+        ) : null}
+        {!setup ? (
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (password) setupMutation.mutate(password)
+            }}
+          >
+            <TextField
+              label="Current password"
+              name="mfa_setup_password"
+              markOptional={false}
+              type="password"
+              autoComplete="current-password"
+              required
+              data-autofocus
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              hint="Confirm it is you before we show a new authenticator secret."
+            />
+            <p className="mt-2 text-2xs leading-relaxed text-muted">
+              Enabling replaces any existing authenticator app and issues a fresh set of recovery
+              codes. Keep those codes somewhere safe and offline.
+            </p>
+          </form>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+              {setup.qr_svg ? (
+                <img
+                  src={setup.qr_svg}
+                  alt="QR code for the authenticator app"
+                  width={168}
+                  height={168}
+                  className="h-40 w-40 shrink-0 rounded border border-border bg-white p-1.5"
+                />
+              ) : null}
+              <div className="min-w-0 flex-1 space-y-2">
+                <div>
+                  <div className="text-2xs font-medium text-text">Secret key</div>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <code className="block min-w-0 flex-1 break-all rounded border border-border bg-surface-2 px-2 py-1.5 font-mono text-2xs text-text">
+                      {setup.secret}
+                    </code>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      icon="copy"
+                      onClick={() => {
+                        void copyText(setup.secret).then((ok) => {
+                          if (ok) toast.success('Secret copied.')
+                          else toast.error('Could not copy. Select the text and copy it manually.')
+                        })
+                      }}
+                    >
+                      Copy
+                    </Button>
+                  </div>
+                  <p className="mt-1 text-3xs leading-relaxed text-muted">
+                    Or enter the secret manually in your app if you cannot scan the code.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <TextField
+              label="6-digit code"
+              name="totp_confirm_code"
+              markOptional={false}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              required
+              placeholder="000000"
+              maxLength={6}
+              value={totpCode}
+              onChange={(e) => setTotpCode(e.target.value.replace(/\D/gu, '').slice(0, 6))}
+              hint="Enter the code your authenticator app shows for TunnelGate."
+            />
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={dialog === 'disable-totp'}
+        onClose={closeDialog}
+        onConfirm={() => {
+          if (!password) {
+            setFormError('Enter your current password.')
+            return
+          }
+          disableMutation.mutate(password)
+        }}
+        title="Disable authenticator app?"
+        description="Password sign-in will no longer ask for a code. Passkeys stay registered unless you remove them."
+        confirmLabel="Disable authenticator"
+        destructive
+        loading={disableMutation.isPending}
+      >
+        <div className="space-y-2">
+          {formError ? <InlineAlert tone="danger">{formError}</InlineAlert> : null}
+          <TextField
+            label="Current password"
+            name="disable_totp_password"
+            markOptional={false}
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </div>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={dialog === 'regenerate'}
+        onClose={closeDialog}
+        onConfirm={() => {
+          if (!password) {
+            setFormError('Enter your current password.')
+            return
+          }
+          regenerateMutation.mutate(password)
+        }}
+        title="Regenerate recovery codes?"
+        confirmLabel="Regenerate codes"
+        destructive
+        loading={regenerateMutation.isPending}
+      >
+        <div className="space-y-2">
+          <p className="text-2xs leading-relaxed text-muted">
+            Old recovery codes stop working immediately. The new set is shown only once.
+          </p>
+          {formError ? <InlineAlert tone="danger">{formError}</InlineAlert> : null}
+          <TextField
+            label="Current password"
+            name="regenerate_password"
+            markOptional={false}
+            type="password"
+            autoComplete="current-password"
+            required
+            data-autofocus
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </div>
+      </ConfirmDialog>
+
+      <Modal
+        open={dialog === 'add-passkey'}
+        onClose={closeDialog}
+        title="Add a passkey"
+        description="Your browser will ask you to approve the new passkey with this device or another one."
+        size="md"
+        footer={
+          <>
+            <Button onClick={closeDialog} disabled={addPasskeyMutation.isPending}>Cancel</Button>
+            <Button
+              variant="primary"
+              icon="key"
+              loading={addPasskeyMutation.isPending}
+              disabled={!password || !passkeyName.trim() || !passkeySupported}
+              onClick={() =>
+                addPasskeyMutation.mutate({ password, name: passkeyName.trim() })
+              }
+            >
+              Add passkey
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          {formError ? <InlineAlert tone="danger">{formError}</InlineAlert> : null}
+          {!passkeySupported ? (
+            <InlineAlert tone="warning">{PASSKEY_UNSUPPORTED_MESSAGE}</InlineAlert>
+          ) : null}
+          <TextField
+            label="Passkey name"
+            name="passkey_name"
+            markOptional={false}
+            required
+            autoComplete="off"
+            data-autofocus
+            placeholder="Work laptop"
+            value={passkeyName}
+            onChange={(e) => setPasskeyName(e.target.value)}
+            hint="A label you will recognise later, for example the device's name."
+          />
+          <TextField
+            label="Current password"
+            name="add_passkey_password"
+            markOptional={false}
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            hint="Confirm it is you before registering a new passkey."
+          />
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={dialog === 'remove-passkey'}
+        onClose={closeDialog}
+        onConfirm={() => {
+          if (!password) {
+            setFormError('Enter your current password.')
+            return
+          }
+          if (removing) removePasskeyMutation.mutate({ id: removing.id, password })
+        }}
+        title={removing ? `Remove passkey "${removing.name}"?` : 'Remove passkey?'}
+        description="It will stop working for sign-in immediately. Your other passkeys and password stay unchanged."
+        confirmLabel="Remove passkey"
+        destructive
+        loading={removePasskeyMutation.isPending}
+      >
+        <div className="space-y-2">
+          {formError ? <InlineAlert tone="danger">{formError}</InlineAlert> : null}
+          <TextField
+            label="Current password"
+            name="remove_passkey_password"
+            markOptional={false}
+            type="password"
+            autoComplete="current-password"
+            required
+            data-autofocus
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </div>
+      </ConfirmDialog>
+
+      <Modal
+        open={recoveryCodes !== null}
+        onClose={() => {
+          setRecoveryCodes(null)
+          setRecoveryShownFor(null)
+        }}
+        title={recoveryShownFor === 'totp' ? 'Save your recovery codes' : 'Your new recovery codes'}
+        description="These codes are shown once. Store them somewhere safe and offline - anyone with a code can sign in."
+        size="md"
+        dismissOnBackdrop={false}
+        footer={
+          <>
+            <Button
+              icon="copy"
+              onClick={() => {
+                const codes = recoveryCodes ?? []
+                void copyText(codes.join('\n')).then((ok) => {
+                  if (ok) toast.success('Recovery codes copied.')
+                  else toast.error('Could not copy. Select the codes and copy them manually.')
+                })
+              }}
+            >
+              Copy all
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setRecoveryCodes(null)
+                setRecoveryShownFor(null)
+              }}
+            >
+              I have saved them
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <InlineAlert tone="warning" title="Save these now">
+            They will not be shown again. Each code works once.
+          </InlineAlert>
+          <ul className="grid grid-cols-2 gap-1.5 rounded border border-border bg-surface-2 p-2.5 font-mono text-2xs text-text">
+            {(recoveryCodes ?? []).map((c, i) => (
+              <li key={i} className="select-all text-center">
+                {c}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </Modal>
+    </>
   )
 }
 

@@ -218,7 +218,12 @@ export function RouterDetailPage() {
                   size="sm"
                   variant="secondary"
                   icon="terminal"
-                  disabled={!router.console_ready}
+                  disabled={router.status !== 'online'}
+                  title={
+                    router.status !== 'online'
+                      ? 'The router is offline, so no shell can be opened.'
+                      : undefined
+                  }
                   onClick={() => navigate(routerPath(id) + '/console')}
                 >
                   Console

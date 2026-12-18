@@ -15,8 +15,9 @@
 # TLS: the panel connection is verified unless tls_verify is exactly "0" (a self-signed panel
 # certificate). Only that option adds -k / --no-check-certificate.
 #
-# The console key pair is created lazily by the panel the first time an operator opens a
-# console, so the installer cannot know the public half - this loop is the delivery channel.
+# The console key pair is created by the panel at bootstrap exchange (and backfilled on the
+# next heartbeat for routers that predate that), so the installer cannot know the public half -
+# this loop is the delivery channel.
 
 CONFIG_FILE=${TG_CONFIG:-/etc/config/tunnelgate}
 # The release file the capability check reads (overridable so a test can say "pretend 19.07").

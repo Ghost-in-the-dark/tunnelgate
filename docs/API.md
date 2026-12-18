@@ -527,9 +527,12 @@ whose policy is the `tunnelgate.main.tls_verify` option the installer wrote - se
 `docs/SECURITY.md`, "When to turn certificate verification off".
 
 `console` is present only while the router's stored key serial is behind the server's, so a
-router rewrites its `authorized_keys` exactly once per rotation. A heartbeat can refresh
-metadata and deliver the console key; it can **never** mark a router online (that requires an
-observed tunnel - see ARCHITECTURE.md §7). It also records the router's observed source address
+router rewrites its `authorized_keys` exactly once per rotation. New routers get the console
+key at bootstrap exchange; a router that has no console key yet (added before that behaviour,
+or after a rotation of `TUNNELGATE_SECRET_KEY`) is issued one on its next heartbeat and the
+same response carries the registration. A heartbeat can refresh metadata and deliver the
+console key; it can **never** mark a router online (that requires an observed tunnel - see
+ARCHITECTURE.md §7). It also records the router's observed source address
 in `client_ip`, which is why the reverse-proxy trust rules in `docs/SECURITY.md` §7 matter for
 the audit trail.
 
@@ -561,8 +564,9 @@ when this deployment has no `agent/` tree.
  "max_sessions_per_user": 3}
 ```
 
-`state`: `disabled` (feature off for this router) · `no_key` (never opened yet) ·
-`not_installed` (key created, router has not picked it up) · `ready` · `offline`.
+`state`: `disabled` (feature off for this router) · `no_key` (no key issued yet; normally
+only a revoked router or one added before eager provisioning) · `not_installed` (key created,
+router has not picked it up yet) · `ready` · `offline`.
 
 Two fingerprints, deliberately separate:
 
@@ -601,7 +605,7 @@ actually see:
 |---|---|---|
 | `502` | `console_auth_failed` | the router presented a host key that does not match its pin, or rejected the console key (see the message: it names which) |
 | `502` | `console_unreachable` | the loopback listener did not answer; the router is offline or its forward is down |
-| `409` | `console_no_key` | no console key, or no console port allocated |
+| `409` | `console_no_key` | no console key, or no console port allocated (a router normally gets one at exchange or on its next heartbeat) |
 
 The first successful open **pins** the router's host key (`host_key_fingerprint` on the read
 endpoint). Every later open must present the same key. A different one is refused before a
@@ -967,7 +971,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
- "version": "1.7.0",
+ "version": "1.7.1",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

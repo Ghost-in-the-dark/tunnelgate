@@ -8,6 +8,21 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.7.1] - 2026-12-18
+
+### Fixed
+
+- **New routers now receive their console SSH key without a manual step.** The console key pair
+  was created lazily only when `POST /routers/{id}/console/start` ran, but the UI offered the
+  Console entry only after `console_ready` was true - so a newly added router could never reach
+  the endpoint that created its key (`console_key_serial` stayed 0, `console_installed_at` NULL,
+  and the heartbeat delivered no `console` registration). The panel now issues the console key
+  at bootstrap exchange, and a heartbeat backfills it for routers added before this release (or
+  after a `TUNNELGATE_SECRET_KEY` rotation) in the same response that delivers the registration.
+  The Console page and menu are reachable while a router is online, even when the key is still
+  missing, and the gate explains what happens next; `console_not_installed` and `console_no_key`
+  now have explicit messages.
+
 ## [1.7.0] - 2026-12-15
 
 ### Added

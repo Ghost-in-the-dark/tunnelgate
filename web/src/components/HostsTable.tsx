@@ -138,10 +138,11 @@ export function HostsTable({
     {
       label: 'Console',
       icon: 'terminal',
-      disabled: !r.console_ready || r.status !== 'online',
-      disabledReason: !r.console_ready
-        ? 'Console key not installed yet - the router installs it on its next heartbeat.'
-        : 'The router is offline, so no shell can be opened.',
+      // Reachable whenever the router is online: the console page explains any missing key and
+      // offers to provision it. Gating on console_ready deadlocked new routers, because the
+      // key is created there.
+      disabled: r.status !== 'online',
+      disabledReason: 'The router is offline, so no shell can be opened.',
       onSelect: () => onConsole(r),
     },
     { label: 'Show install script', icon: 'download', onSelect: () => onShowScript(r), separatorBefore: true },

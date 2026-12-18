@@ -283,8 +283,8 @@ ls -dt /var/backups/tunnelgate/update-* | tail -n +6 | xargs -r rm -rf   # keep 
   automate it).
 * Rotate `TUNNELGATE_SECRET_KEY` only deliberately: it invalidates every sealed console key.
   Plan: set the new key, then rotate every router, or clear `console_key_sealed` for all routers
-  and let the next console open reissue (the router then reinstalls the public key on the next
-  heartbeat).
+  and let the next heartbeat issue and reinstall a fresh key (the router rewrites its
+  `authorized_keys` once).
 * Delete the seeded admin password from the environment file after first login
   (`TUNNELGATE_ADMIN_PASSWORD` is only read at first start; changing it later does nothing).
 * `sshd` logs every tunnel connection at `INFO`. Ship `/var/log/auth.log` off-host so a VPS

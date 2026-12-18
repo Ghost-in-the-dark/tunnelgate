@@ -273,6 +273,41 @@ def test_console_spec_port_is_zero_when_console_is_disabled(api, client, setting
     assert body["tunnel"]["remote_port"] is not None
 
 
+def test_exchange_eagerly_issues_the_console_key(api, client, db):
+    """A new router gets its console key at exchange, not on the first console open."""
+    created = api.create_router("Eager Console")
+    body = api.exchange(created["bootstrap_token"]).json()
+    assert body["console"]["enabled"] is True
+    db.expire_all()
+    row = db.get(Router, created["id"])
+    assert row.console_key_serial == 1
+    assert row.console_public_key and row.console_public_key.startswith("ssh-ed25519 ")
+    assert row.console_key_sealed
+    assert row.console_installed_at is None
+    assert row.console_port is not None
+    r = client.post(
+        f"/api/v1/routers/{created['id']}/heartbeat",
+        headers={"X-Api-Token": body["api_token"]},
+        json={"hostname": "test-router"},
+    )
+    assert r.status_code == 200, r.text
+    registration = r.json()["console"]
+    assert registration is not None
+    assert registration["serial"] == 1
+    assert registration["public_key"] == row.console_public_key
+
+
+def test_exchange_does_not_issue_a_console_key_when_console_is_disabled(api, client, settings, db):
+    settings.console_enabled = False
+    created = api.create_router("No Console Key")
+    api.exchange(created["bootstrap_token"])
+    db.expire_all()
+    row = db.get(Router, created["id"])
+    assert row.console_public_key is None
+    assert row.console_key_serial in (None, 0)
+    assert row.console_port is None
+
+
 def test_exchange_does_not_fabricate_a_runtime_row(api, db):
     created = api.create_router("Runtime")
     api.exchange(created["bootstrap_token"])

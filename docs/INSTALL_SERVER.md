@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.0/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.7.0
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.1/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.7.1
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -1206,8 +1206,9 @@ Two failure modes that are *not* bugs, so as not to chase them:
 
 * after step 10 the router sits in **pending** until the new install command has run - rotation does
   not push a key to the router (the private half is never stored, so it cannot);
-* the console needs the console key, which the heartbeat delivers. Straight after installing, step 7
-  can answer `console_not_installed` for a minute; wait for one heartbeat and try again.
+* the console needs the console key, which the panel creates at bootstrap exchange and the
+  heartbeat delivers. Straight after installing, step 7 can answer `console_not_installed` for
+  a minute; wait for one heartbeat and try again.
 
 If LuCI opens but the console times out, the router has not picked up the console key yet: the
 heartbeat delivers it, so wait one heartbeat interval (60 s) or restart the tunnel service.
@@ -1220,7 +1221,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.7.0
+  | sudo sh -s -- --ref v1.7.1
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1257,7 +1258,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.7.0
+git fetch --tags && git checkout v1.7.1
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

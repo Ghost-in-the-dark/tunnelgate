@@ -401,7 +401,7 @@ def test_revoking_a_key_clears_the_luci_session(api, admin_client, client, db):
     db.expire_all()
     assert db.get(RouterLuciSession, installed["id"]) is not None
     # The admin rotate endpoint revokes the old key; the old session must go with it.
-    rotated = admin_client.post(f"/api/v1/routers/{installed['id']}/rotate-key")
+    rotated = admin_client.post(f"/api/v1/routers/{installed['id']}/rotate-key?confirm=true")
     assert rotated.status_code == 200, rotated.text
     db.expire_all()
     assert db.get(RouterLuciSession, installed["id"]) is None

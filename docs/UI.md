@@ -132,6 +132,12 @@ id once it exists (`?id=`), so a reload or a shared link resumes where you were.
 Reloading step 3 without a token in memory shows a dedicated "needs rotation"
 state instead of an empty command box.
 
+Rotating a router that is already installed opens a **typed-confirmation dialog** (the same
+pattern as delete: type the router name, and the confirm button stays disabled until it
+matches). It explains that the key is revoked as soon as it is confirmed and that the tunnel
+stays down until the new install command runs on the router. A router with no key yet gets a
+plain confirmation.
+
 ### 5.4 Router detail
 
 Header: breadcrumb, name, status pill, integration badges, a mono line with slug,

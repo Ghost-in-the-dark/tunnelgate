@@ -1124,3 +1124,123 @@ def test_generated_admin_passwords_always_carry_a_digit() -> None:
         block = _generated_password_block(script)
         assert "*[0-9]*)" in block, f"{script.name} must test for an existing digit"
         assert 'ADMIN_PW="${ADMIN_PW}7"' in block, f"{script.name} must add a digit when absent"
+
+
+# ------------------------------------------------- public SSH port (--ssh-port)
+def test_quick_install_skips_the_ssh_port_dropin_on_the_default_port() -> None:
+    """Port 22 needs no drop-in: a 'Port 22' line would only restate the default."""
+    text = _text()
+    assert 'if [ "$SSH_PORT" != "22" ]; then' in text
+    assert "/etc/ssh/sshd_config.d/10-tunnelgate-port.conf" in text
+    # A bare Port directive REPLACES the default 22, so both lines must be written.
+    start = text.index("/etc/ssh/sshd_config.d/10-tunnelgate-port.conf")
+    block = text[start : start + 600]
+    assert "Port 22" in block, "the drop-in must keep 22 listed beside $SSH_PORT"
+    assert "Port $SSH_PORT" in block
+
+
+def test_quick_install_handles_socket_activated_sshd_for_the_extra_port() -> None:
+    """On Debian 13 ssh.socket owns the listeners; Port lines alone open nothing."""
+    text = _text()
+    assert "systemctl is-active --quiet ssh.socket" in text
+    assert "/etc/systemd/system/ssh.socket.d/10-tunnelgate-port.conf" in text
+    start = text.index("/etc/systemd/system/ssh.socket.d/10-tunnelgate-port.conf")
+    block = text[start : start + 800]
+    assert "ListenStream=" in block
+    assert "ListenStream=22" in block
+    assert "ListenStream=$SSH_PORT" in block
+    assert "systemctl restart ssh.socket" in block
+
+
+def test_quick_install_requires_both_ports_to_listen_after_the_change() -> None:
+    """A reload that loses 22 locks the operator out; losing $SSH_PORT breaks routers."""
+    text = _text()
+    start = text.index("ssh_listening() {")
+    body = text[start : text.index("}", start)]
+    assert "22" in body and "$SSH_PORT" in body, "ssh_listening must check both ports"
+
+
+def test_quick_install_does_not_open_the_ssh_port_in_ufw() -> None:
+    """The firewall step stays HTTP-only; a non-default SSH port is the edge's job."""
+    for line in _ufw_lines():
+        assert "SSH_PORT" not in line, f"ufw must not be asked to open the SSH port: {line}"
+        assert "9445" not in line
+    text = _text()
+    assert "--ssh-port" in text and "TUNNELGATE_SSH_PORT=$SSH_PORT" in text
+    # The summary has to say so, or an operator believes the port is already public.
+    assert "make $SSH_PORT reachable from the fleet yourself" in text
+
+
+def test_quick_install_rejects_a_bad_ssh_port() -> None:
+    for bad in ("0", "65536", "abc", ""):
+        run = subprocess.run(
+            [
+                "sh",
+                str(QUICK_SH),
+                "--host",
+                "gate.example.com",
+                "--allow-shared-origin",
+                "--ssh-port",
+                bad,
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=REPO,
+        )
+        assert run.returncode != 0, f"--ssh-port {bad!r} should be rejected"
+        assert "--ssh-port" in run.stderr
+
+
+def test_quick_install_dry_run_reports_the_ssh_dial_address() -> None:
+    run = subprocess.run(
+        [
+            "sh",
+            str(QUICK_SH),
+            "--host",
+            "gate.example.com",
+            "--allow-shared-origin",
+            "--ssh-port",
+            "9445",
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "ssh dial" in run.stdout
+    assert "gate.example.com:9445" in run.stdout
+
+
+def test_setup_server_ships_the_same_ssh_port_handling() -> None:
+    """setup-server.sh is the full-install sibling; both must add the port drop-ins."""
+    text = (REPO / "scripts" / "setup-server.sh").read_text()
+    assert "TUNNELGATE_SSH_PORT=$SSH_PORT" in text
+    assert "/etc/ssh/sshd_config.d/10-tunnelgate-port.conf" in text
+    assert "/etc/systemd/system/ssh.socket.d/10-tunnelgate-port.conf" in text
+    assert "--ssh-port" in text
+
+
+# ------------------------------------------------- rotate-key confirmation
+def test_rotate_key_of_an_installed_router_requires_confirmation() -> None:
+    """A mis-click must not revoke the key a live tunnel is using."""
+    text = (REPO / "app" / "api" / "routers.py").read_text()
+    assert "rotate_confirmation_required" in text
+    assert 'details={"requires_confirmation": True}' in text
+    assert "confirm: bool = Query(default=False)" in text
+
+
+def test_rotate_key_dialog_requires_the_router_name_for_installed_routers() -> None:
+    dialog = (REPO / "web" / "src" / "components" / "RotateKeyDialog.tsx").read_text()
+    assert "rotate-confirm-name" in dialog
+    assert "installed" in dialog
+    for page in ("Hosts.tsx", "RouterDetail.tsx", "NewRouter.tsx"):
+        body = (REPO / "web" / "src" / "pages" / page).read_text()
+        assert "RotateKeyDialog" in body, f"{page} must use the shared rotate dialog"
+    assert (
+        "api.rotateKey(id, { confirm: true })"
+        in (REPO / "web" / "src" / "pages" / "Hosts.tsx").read_text()
+    )

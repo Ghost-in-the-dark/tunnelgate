@@ -465,6 +465,9 @@ async def delete_router(
     return Response(status_code=204)
 
 
+"""Rotate a router's key."""
+
+
 @router.post("/{router_id}/rotate-key", response_model=RotateKeyOut)
 async def rotate_key(
     router_id: str,
@@ -473,13 +476,30 @@ async def rotate_key(
     user: OperatorUser,
     _csrf: Annotated[None, CsrfGuard],
     settings: SettingsDep,
+    confirm: bool = Query(default=False),
 ) -> RotateKeyOut:
     """Revoke the old key immediately and hand out a fresh token.
 
     Ports are retained on purpose, so a reinstall lands on the same vhost and the same listener
     instead of breaking firewall rules and DNS that already point there.
+
+    An installed router's rotation must be deliberate: the caller has to pass `?confirm=true`,
+    which the panel sends only after the operator confirms in a dialog. Without it the endpoint
+    refuses with 409 `rotate_confirmation_required` and leaves the key alone, so a mis-click or a
+    stale dialog cannot silently revoke the credential a live tunnel is using. A router that has
+    never exchanged a key has nothing live to lose and still rotates on a plain request.
     """
     item = _get_router(db, router_id, user)
+    installed = bool(item.has_key or (item.key_serial or 0) > 0)
+    if installed and not confirm:
+        raise ApiError(
+            409,
+            "rotate_confirmation_required",
+            "This router already has an installed key. Rotating revokes it immediately and the "
+            "tunnel stays down until you run the new install command on the router. Pass "
+            "confirm=true to rotate deliberately.",
+            details={"requires_confirmation": True},
+        )
     keys_service.revoke_router_key(db, item)
     item.status = STATUS_PENDING
     db.flush()
@@ -491,6 +511,7 @@ async def rotate_key(
         router=item,
         ip=client_ip(request),
         user_agent=request.headers.get("user-agent"),
+        detail={"confirmed": bool(confirm)},
     )
     db.commit()
     db.refresh(item)

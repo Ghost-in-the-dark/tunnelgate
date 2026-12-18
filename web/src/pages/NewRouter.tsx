@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { ApiError, api, fieldErrors, friendlyMessage } from '../lib/api'
 import type { RouterCreated, RouterStatus } from '../lib/types'
 import { useCountdown } from '../lib/hooks'
@@ -13,6 +13,7 @@ import { TextField, TextAreaField } from '../components/Field'
 import { Stepper, VerticalStepper } from '../components/Stepper'
 import { InlineAlert, Spinner } from '../components/States'
 import { useToast } from '../components/Toast'
+import { RotateKeyDialog } from '../components/RotateKeyDialog'
 import {
   COMMAND_VARIANTS,
   EMPTY_DRAFT,
@@ -43,6 +44,7 @@ export function NewRouterPage() {
 
   /** The token-bearing command. Never persisted: a reload must not resurrect it. */
   const [created, setCreated] = useState<CreatedState | null>(null)
+  const [rotateOpen, setRotateOpen] = useState(false)
   const [draft, setDraft] = useState<WizardDraft>(EMPTY_DRAFT)
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({})
   const [createError, setCreateError] = useState<string | null>(null)
@@ -55,6 +57,17 @@ export function NewRouterPage() {
   // A router id in the URL without a command in memory means the user reloaded on
   // step 3/4. The token is unrecoverable by design; the ID is kept so step 4 can still poll.
   const needsRotation = (step === 3 || step === 4) && routerId !== null && created === null
+
+  // When the token is gone we still need the router's name and whether it already has an
+  // installed key: rotating an installed router is destructive and asks for confirmation.
+  const rotateRouterQuery = useQuery({
+    queryKey: ['router', routerId],
+    queryFn: ({ signal }) => api.getRouter(routerId!, signal),
+    enabled: needsRotation && routerId !== null,
+    retry: false,
+  })
+  const rotatingRouter = rotateRouterQuery.data
+  const routerName = rotatingRouter?.name ?? created?.name ?? 'this router'
 
   const goToStep = useCallback(
     (next: number) => {
@@ -90,8 +103,9 @@ export function NewRouterPage() {
   })
 
   const rotateMutation = useMutation({
-    mutationFn: (id: string) => api.rotateKey(id),
+    mutationFn: (id: string) => api.rotateKey(id, { confirm: true }),
     onSuccess: (data) => {
+      setRotateOpen(false)
       setCreated({
         id: routerId!,
         install_command: data.install_command,
@@ -185,7 +199,7 @@ export function NewRouterPage() {
               <StepNeedsRotation
                 routerId={routerId!}
                 rotating={rotateMutation.isPending}
-                onRotate={() => rotateMutation.mutate(routerId!)}
+                onRotate={() => setRotateOpen(true)}
                 onBack={() => goToStep(2)}
                 onOpenDetail={() => navigate(`/routers/${encodeURIComponent(routerId!)}`)}
               />
@@ -210,7 +224,7 @@ export function NewRouterPage() {
               <StepNeedsRotation
                 routerId={routerId!}
                 rotating={rotateMutation.isPending}
-                onRotate={() => rotateMutation.mutate(routerId!)}
+                onRotate={() => setRotateOpen(true)}
                 onBack={() => goToStep(2)}
                 onOpenDetail={() => navigate(`/routers/${encodeURIComponent(routerId!)}`)}
               />
@@ -225,6 +239,15 @@ export function NewRouterPage() {
           ) : null}
         </div>
       </div>
+
+      <RotateKeyDialog
+        open={rotateOpen}
+        routerName={routerName}
+        installed={rotatingRouter ? Boolean(rotatingRouter.installed) : true}
+        loading={rotateMutation.isPending}
+        onClose={() => setRotateOpen(false)}
+        onConfirm={() => rotateMutation.mutate(routerId!)}
+      />
     </div>
   )
 }

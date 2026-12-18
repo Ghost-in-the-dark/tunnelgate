@@ -252,7 +252,7 @@ def test_rotating_an_installed_router_keeps_its_ports(api, admin_client, db, set
     first = api.exchange(created["bootstrap_token"]).json()
     port = first["tunnel"]["remote_port"]
     console_port = first["console"]["console_port"]
-    rotate = admin_client.post(f"/api/v1/routers/{created['id']}/rotate-key").json()
+    rotate = admin_client.post(f"/api/v1/routers/{created['id']}/rotate-key?confirm=true").json()
     second = api.exchange(rotate["bootstrap_token"]).json()
     assert second["tunnel"]["remote_port"] == port
     assert second["console"]["console_port"] == console_port

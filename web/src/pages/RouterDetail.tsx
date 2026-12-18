@@ -23,6 +23,7 @@ import { TextField, TextAreaField } from '../components/Field'
 import { ActionMenu } from '../components/Menu'
 import { EmptyState, ErrorState, InlineAlert, Skeleton } from '../components/States'
 import { Modal } from '../components/Modal'
+import { RotateKeyDialog } from '../components/RotateKeyDialog'
 import { useToast } from '../components/Toast'
 import { AuditTable } from '../components/AuditTable'
 
@@ -78,10 +79,12 @@ export function RouterDetailPage() {
   const launchProblem = router?.url ? unopenableReason(launchUrl) : ''
 
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [rotateOpen, setRotateOpen] = useState(false)
 
   const rotateMutation = useMutation({
-    mutationFn: () => api.rotateKey(id),
+    mutationFn: () => api.rotateKey(id, { confirm: true }),
     onSuccess: () => {
+      setRotateOpen(false)
       toast.success('Key rotated. The previous install command no longer works.')
       void queryClient.invalidateQueries({ queryKey: ['router', id] })
       void queryClient.invalidateQueries({ queryKey: ['routers'] })
@@ -234,7 +237,7 @@ export function RouterDetailPage() {
                   icon="key"
                   disabled={!canWrite}
                   loading={rotateMutation.isPending}
-                  onClick={() => rotateMutation.mutate()}
+                  onClick={() => setRotateOpen(true)}
                 >
                   Rotate key
                 </Button>
@@ -293,7 +296,7 @@ export function RouterDetailPage() {
             {tab === 'install' ? (
               <InstallTab
                 router={router}
-                onRotate={() => rotateMutation.mutate()}
+                onRotate={() => setRotateOpen(true)}
                 rotating={rotateMutation.isPending}
               />
             ) : null}
@@ -311,6 +314,15 @@ export function RouterDetailPage() {
         loading={deleteMutation.isPending}
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteMutation.mutate()}
+      />
+
+      <RotateKeyDialog
+        open={rotateOpen}
+        routerName={router?.name ?? 'this router'}
+        installed={Boolean(router?.installed)}
+        loading={rotateMutation.isPending}
+        onClose={() => setRotateOpen(false)}
+        onConfirm={() => rotateMutation.mutate()}
       />
     </div>
   )

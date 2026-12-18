@@ -152,6 +152,13 @@ async def heartbeat(
     elif not tunnel_present and item.status == STATUS_ONLINE:
         item.status = STATUS_OFFLINE
 
+    # Backfill a console key for a router that was added while the console was still created
+    # lazily (or whose key was never issued): the same response then carries the registration,
+    # and the agent installs it in the very next step. Routers provisioned at exchange already
+    # have the key, so this is a no-op for them.
+    if settings.console_enabled and not item.has_console_key:
+        keys_service.issue_console_key(db, item)
+
     console_installed = data.get("console_installed") is True
     registration = keys_service.console_key_registration(item)
     if console_installed:

@@ -432,10 +432,11 @@ sequenceDiagram
     API->>DB: UPDATE console_sessions (closed_at, bytes), audit console.close
 ```
 
-The console key pair is created **lazily** (the first time somebody opens a console), and its
-private half is sealed with AES-256-GCM under `TUNNELGATE_SECRET_KEY`. The router only ever
-receives the public half, through the heartbeat response, and installs it in its own
-`/etc/dropbear/authorized_keys`. See [SECURITY.md](SECURITY.md#console-key-material).
+The console key pair is created **at bootstrap exchange** (and backfilled on the next
+heartbeat for routers that predate that), and its private half is sealed with AES-256-GCM
+under `TUNNELGATE_SECRET_KEY`. The router only ever receives the public half, through the
+heartbeat response, and installs it in its own `/etc/dropbear/authorized_keys`. See
+[SECURITY.md](SECURITY.md#console-key-material).
 
 ## 7. Router state machine
 

@@ -166,6 +166,12 @@ def exchange_token(
 
     _allocate_missing_ports(db, router)
     keypair = keys_service.issue_key(db, router)
+    # The console key is provisioned here, at exchange, instead of lazily on the first console
+    # open. The UI only offers the console once the router is ready (key installed), so a
+    # router whose key was never issued could never reach the endpoint that creates it - the
+    # new router deadlocked in no_key. The key travels to the router on its first heartbeat.
+    if s.console_enabled and not router.has_console_key:
+        keys_service.issue_console_key(db, router)
 
     data = report or {}
     for field in ("hostname", "model", "openwrt_version", "mac", "client_version"):

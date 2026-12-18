@@ -193,7 +193,7 @@ or reinstall the routers that should move, so the grant, the vhost and the `-R` 
 | Key | Generated | Stored | Rotated by | Destroyed |
 |---|---|---|---|---|
 | Router tunnel ed25519 | at exchange | **never** (only the public half) | rotate-key | immediately after the exchange response is serialised |
-| Router console ed25519 | lazily, on first console open | private half AES-256-GCM sealed in `routers.console_key_sealed`; public half in `console_public_key` | rotate-key | re-sealed on rotation |
+| Router console ed25519 | at bootstrap exchange (backfilled on the next heartbeat) | private half AES-256-GCM sealed in `routers.console_key_sealed`; public half in `console_public_key` | rotate-key | re-sealed on rotation |
 | Panel session | at login | SHA-256 hash + CSRF token in `panel_sessions` | logout / TTL / password change | row deleted |
 | Bootstrap token | at create/rotate/script | SHA-256 only | new token invalidates the old | row kept for audit, marked used |
 | VPS host key | at VPS install | `/etc/ssh/ssh_host_ed25519_key` | never (pin it) | - |
@@ -208,8 +208,8 @@ different ciphertext each time. In `production` the app refuses to start without
 `<data_dir>/secret.key` (mode 0600) so a checkout works without configuration.
 
 Losing `TUNNELGATE_SECRET_KEY` means every console key must be reissued (rotate each router, or
-drop `console_key_sealed` and let the heartbeat reinstall). Losing it does **not** affect
-tunnels or LuCI access.
+drop `console_key_sealed` and let the next heartbeat issue and reinstall one). Losing it does
+**not** affect tunnels or LuCI access.
 
 The router's own `authorized_keys` entry for the panel is:
 

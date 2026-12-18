@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, friendlyMessage } from '../lib/api'
+import { ApiError, api, friendlyMessage } from '../lib/api'
 import type { Router } from '../lib/types'
 import { useAuth, useDebounced, useLocalStorage, useNow } from '../lib/hooks'
 import { cn } from '../lib/cn'
@@ -185,7 +185,19 @@ export function HostsPage() {
     onSuccess: (_data, id) => {
       navigate(`/routers/${encodeURIComponent(id)}/console`)
     },
-    onError: (err) => toast.error(friendlyMessage(err)),
+    onError: (err, id) => {
+      // A router whose key is not installed yet (or that just went offline) cannot open a
+      // shell, but the console page is where the gate explains that and offers "Prepare
+      // console". Navigating there is more useful than a toast that leaves the operator stuck.
+      if (
+        err instanceof ApiError &&
+        ['console_no_key', 'console_not_installed', 'console_offline', 'console_disabled', 'console_not_ready'].includes(err.code)
+      ) {
+        navigate(`/routers/${encodeURIComponent(id)}/console`)
+        return
+      }
+      toast.error(friendlyMessage(err))
+    },
   })
 
   const openLuCI = (r: Router) => {

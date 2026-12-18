@@ -260,6 +260,49 @@ def test_heartbeat_without_the_claim_keeps_advertising_the_registration(api, cli
     assert db.get(Router, installed["id"]).console_installed_at is None
 
 
+def test_heartbeat_backfills_a_console_key_missing_from_a_router(api, client, db):
+    """Routers added before exchange provisioned the key converge on their next heartbeat."""
+    installed = _install(api, client)
+    db.expire_all()
+    row = db.get(Router, installed["id"])
+    row.console_public_key = None
+    row.console_key_sealed = None
+    row.console_key_fingerprint = None
+    row.console_key_serial = 0
+    row.console_installed_at = None
+    db.commit()
+
+    r = _beat(client, installed["id"], headers=_basic(installed["api_token"]))
+    assert r.status_code == 200, r.text
+    registration = r.json()["console"]
+    assert registration is not None
+    assert registration["serial"] == 1
+    assert registration["public_key"].startswith("ssh-ed25519 ")
+    db.expire_all()
+    row = db.get(Router, installed["id"])
+    assert row.console_key_serial == 1
+    assert row.console_key_sealed
+    assert row.console_installed_at is None
+
+
+def test_heartbeat_does_not_issue_a_console_key_when_console_is_disabled(api, client, db, settings):
+    installed = _install(api, client)
+    db.expire_all()
+    row = db.get(Router, installed["id"])
+    row.console_public_key = None
+    row.console_key_sealed = None
+    row.console_key_fingerprint = None
+    row.console_key_serial = 0
+    db.commit()
+    settings.console_enabled = False
+
+    r = _beat(client, installed["id"], headers=_basic(installed["api_token"]))
+    assert r.status_code == 200, r.text
+    assert r.json()["console"] is None
+    db.expire_all()
+    assert db.get(Router, installed["id"]).console_public_key is None
+
+
 def test_heartbeat_returns_the_desired_heartbeat_url(api, client):
     installed = _install(api, client)
     r = _beat(client, installed["id"], headers=_basic(installed["api_token"]))

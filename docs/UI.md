@@ -136,8 +136,9 @@ state instead of an empty command box.
 
 Header: breadcrumb, name, status pill, integration badges, a mono line with slug,
 hostname, client IP and the short id, then the actions - Open LuCI (disabled with
-a reason unless the router is online and has a URL), Console (disabled unless the
-console is ready), Rotate key, and an overflow menu for copy-URL and delete.
+a reason unless the router is online and has a URL), Console (enabled while the
+router is online; the console page itself explains any missing key and offers to
+provision it), Rotate key, and an overflow menu for copy-URL and delete.
 
 **Overview** - four cards (Tunnel, LuCI health, Uptime, Agent), a facts list, the
 public route with copy, an activity timeline, and the connection phase with the
@@ -162,7 +163,10 @@ of the UI so it follows the theme.
 
 - **Gate first.** Before a terminal is offered, `GET /routers/{id}/console` is
   checked: `disabled`, `no_key`, `not_installed`, `offline` each get their own
-  explanation and their own next step (`no_key` offers "Prepare console").
+  explanation and their own next step (`no_key` offers "Prepare console"). New
+  routers get the console key at bootstrap exchange, so the gate is normally
+  `not_installed` only for the first heartbeat after the install; the menu's
+  Console item stays reachable while the router is online and opens the gate.
 - **Ticket flow.** Connect calls `console/start` for a short-lived ticket, then
   opens the WebSocket from `ws_path` on the same origin. A failed ticket shows
   the reason in the toolbar, not in the terminal.

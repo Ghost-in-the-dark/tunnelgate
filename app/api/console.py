@@ -92,11 +92,11 @@ def _state_error(state: str) -> ApiError:
 
 
 def _issue_console_key(db, item: Router) -> None:
-    """Provision the console key pair lazily, on the first console request for this router.
+    """Issue the console key pair if a router somehow reached the console without one.
 
-    `keys.issue_console_key` belongs to api-core and may not be deployed yet, so it is imported
-    lazily: a missing implementation leaves the router in `no_key` (an honest, actionable
-    state) instead of turning every console request into a 500.
+    New routers get their key at bootstrap exchange (and older routers on their next
+    heartbeat), so this is a fallback for a revoked or not-yet-backfilled router. The import
+    stays local for the same reason as before; a failure maps to `console_no_key`.
     """
     try:
         from ..services.keys import issue_console_key

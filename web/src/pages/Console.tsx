@@ -175,7 +175,7 @@ const GATE_COPY: Record<
   no_key: {
     icon: 'key',
     title: 'No console key yet',
-    body: 'The panel mints the console key pair lazily, the first time somebody asks for a shell. Press "Prepare console" below and the key is created; the router installs the public half on its next heartbeat, usually within a minute.',
+    body: 'The panel creates the console key pair when a router is added, and a router that predates that gets one on its next heartbeat. Press "Prepare console" below to create it now; the router installs the public half on its next heartbeat, usually within a minute.',
   },
   not_installed: {
     icon: 'clock',
@@ -199,6 +199,7 @@ function ConsoleGate({
   canOpen: boolean
 }) {
   const toast = useToast()
+  const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const copy = GATE_COPY[info.state === 'ready' ? 'disabled' : info.state]
 
@@ -208,8 +209,16 @@ function ConsoleGate({
       await api.consoleStart(routerId)
       toast.success('Console key created. The shell unlocks as soon as the router confirms the key.')
     } catch (err) {
+      // console_not_installed / console_offline are expected right after provisioning: the
+      // key was just created and the router picks it up on its next heartbeat. The refetch
+      // below moves the gate to the accurate state and the message explains what happens next.
       toast.error(friendlyMessage(err))
     } finally {
+      // The key state on the server changed even when the open itself failed; refresh both
+      // the console state (gate) and the router row (console_ready in the header/menu).
+      void queryClient.invalidateQueries({ queryKey: ['console-info', routerId] })
+      void queryClient.invalidateQueries({ queryKey: ['router', routerId] })
+      void queryClient.invalidateQueries({ queryKey: ['routers'] })
       setBusy(false)
     }
   }

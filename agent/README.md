@@ -238,8 +238,8 @@ direction. Two things have to be true on the router:
 1. **dropbear stays running** on port 22 (the console forwards to `127.0.0.1:22`, so the
    panel's session lands in the router's own sshd, not in a shell the agent spawns).
 2. **the panel's console key is in the router's `authorized_keys`.** The key pair is
-   created by the panel the first time an operator opens a console, so the installer cannot
-   ship the public half. Delivery therefore goes over the heartbeat that is already running:
+   created at bootstrap exchange (and backfilled on the next heartbeat for older routers), so
+   the installer cannot ship the public half. Delivery therefore goes over the heartbeat that is already running:
    the panel puts a `console` registration into the heartbeat response, and
    `lib/heartbeat.sh` acts on it only when the serial is **greater** than the stored
    `console_serial` - so the key is written once, not on every poll.

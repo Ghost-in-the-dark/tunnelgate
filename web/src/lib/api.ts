@@ -467,6 +467,10 @@ export function friendlyMessage(err: unknown): string {
       return err.message || 'Some fields are invalid. Check the highlighted inputs.'
     case 'console_not_ready':
       return 'The router has not installed its console key yet. Install or rotate the key, then retry.'
+    case 'console_not_installed':
+      return 'The router has not installed its console key yet. It picks the key up on its next heartbeat, usually within a minute.'
+    case 'console_no_key':
+      return 'The panel could not provision a console key. Try again.'
     case 'console_offline':
       return 'The router is offline, so no shell can be opened. Wait for the tunnel to come back.'
     case 'console_disabled':

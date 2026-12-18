@@ -753,7 +753,7 @@ EOF
         # Both 22 (the operator's own logins) and $SSH_PORT (what routers dial) must be
         # present: a reload that returns while one of them is gone is a failure.
         ss -ltn 2>/dev/null | grep -Eq '[:.]22[[:space:]]' || return 1
-        ss -ltn 2>/dev/null | grep -Eq "[:.]$SSH_PORT[[:space:]]" || return 1
+        ss -ltn 2>/dev/null | grep -Eq "[:.]${SSH_PORT}[[:space:]]" || return 1
     }
     wait_for_ssh() {
         attempt=0

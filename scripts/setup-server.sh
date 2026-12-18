@@ -7,6 +7,7 @@
 # Usage:
 #   sudo ./scripts/setup-server.sh --host panel.example.com --email you@example.com
 #   sudo ./scripts/setup-server.sh --host panel.example.com --email you@example.com --skip-cert
+#   sudo ./scripts/setup-server.sh --host panel.example.com --email you@example.com --ssh-port 9445
 #   sudo ./scripts/setup-server.sh --help
 #
 # What it does, in order:
@@ -37,7 +38,7 @@ SKIP_CERT=0
 SSH_PORT=22
 
 usage() {
-    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -58,6 +59,13 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 if [ -z "$HOST" ]; then
     echo "--host is required, e.g. --host panel.example.com" >&2
+    exit 2
+fi
+case "$SSH_PORT" in
+    ''|*[!0-9]*) echo "--ssh-port must be a number, e.g. --ssh-port 9445" >&2; exit 2 ;;
+esac
+if [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
+    echo "--ssh-port must be between 1 and 65535" >&2
     exit 2
 fi
 
@@ -116,6 +124,20 @@ if ! grep -q '^Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config; the
     chmod 0644 /etc/ssh/sshd_config
 fi
 install -m 0644 "$REPO/deploy/sshd/tunnelgate.conf" /etc/ssh/sshd_config.d/tunnelgate.conf
+# sshd's Port directive REPLACES the default 22 rather than adding to it, so a single
+# 'Port $SSH_PORT' would silently drop 22 - and the operator's own SSH session with it.
+# Write both explicit Port lines in their own drop-in; the tunnel account's Match block
+# in tunnelgate.conf stays byte-identical to the shipped file.
+if [ "$SSH_PORT" != "22" ]; then
+    cat >/etc/ssh/sshd_config.d/10-tunnelgate-port.conf <<EOF
+# Written by scripts/setup-server.sh. Routers dial SSH on port $SSH_PORT.
+# Port 22 stays listed: a bare Port directive replaces the default 22, and dropping
+# 22 would break the operator's own SSH logins.
+Port 22
+Port $SSH_PORT
+EOF
+    chmod 0644 /etc/ssh/sshd_config.d/10-tunnelgate-port.conf
+fi
 # never reload a config that does not parse: a broken Match block locks the operator out
 if ! sshd -t 2>/tmp/sshd_test.err; then
     echo "sshd rejected the config, NOT reloading:" >&2
@@ -123,8 +145,22 @@ if ! sshd -t 2>/tmp/sshd_test.err; then
     echo "the broken drop-in is at /etc/ssh/sshd_config.d/tunnelgate.conf" >&2
     exit 1
 fi
+# Debian 13 / Ubuntu 24.04 run sshd socket-activated: ssh.socket owns the listeners and
+# sshd ignores the Port lines in sshd_config, so a second port must be added to the
+# socket unit or it is never opened. Only touch the unit when it is the active one.
+if [ "$SSH_PORT" != "22" ] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
+    install -d -m 0755 /etc/systemd/system/ssh.socket.d
+    cat >/etc/systemd/system/ssh.socket.d/10-tunnelgate-port.conf <<EOF
+[Socket]
+ListenStream=
+ListenStream=22
+ListenStream=$SSH_PORT
+EOF
+    systemctl daemon-reload
+    systemctl restart ssh.socket
+fi
 systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
-ok "sshd accepts the drop-in and was reloaded"
+ok "sshd accepts the drop-in and was reloaded (listening on 22 and $SSH_PORT)"
 
 # ------------------------------------------------------------------ 4. data dirs + env
 say "preparing data directories and the environment file"
@@ -369,4 +405,3 @@ echo "and TUNNELGATE_SECRET_KEY (a password manager - losing it invalidates ever
 echo
 echo "Tunnel and console ports stay CLOSED in the firewall. Check that sshd honours this:"
 echo "  ss -ltnp | grep -E ':(2[0-9]{4})'   # every socket must be bound to 127.0.0.1"
-

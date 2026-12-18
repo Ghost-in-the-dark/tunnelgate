@@ -698,10 +698,21 @@ still an error. So:
 
 1. Set `TUNNELGATE_PUBLIC_URL` to the panel's public origin **when port 22 is reachable at that
    name**. Nothing else is needed; the install command picks the hostname up automatically.
-2. Otherwise set `TUNNELGATE_SSH_HOST` to an address routers can reach. On a LAN-only fleet this
-   is the panel's LAN address, and it is the correct answer even though it looks less tidy than
-   the public name: routers on 192.168.50.0/24 dial `192.168.50.10`, not a name that resolves to
-   an edge where nothing listens on 22.
+2. Otherwise set `TUNNELGATE_SSH_HOST` **and** `TUNNELGATE_SSH_PORT` to an endpoint routers can
+   reach. On a LAN-only fleet that is the panel's LAN address on port 22, and it is the correct
+   answer even though it looks less tidy than the public name: routers on 192.168.50.0/24 dial
+   `192.168.50.10:22`, not a name that resolves to an edge where nothing listens on 22. When the
+   only public port is a proxy's 443 or a forwarded port like 9445, both values name that
+   public endpoint: `TUNNELGATE_SSH_HOST=gate.example.com` and `TUNNELGATE_SSH_PORT=9445`, plus
+   a TCP stream/forward on the edge from 9445 to the panel's sshd port (quick-install and
+   setup-server's `--ssh-port` writes the sshd listener for it, but neither opens it in ufw or
+   configures the edge - that stays yours).
+
+   The **port is never inherited from the scheme or the proxy**: a 443 that terminates TLS in a
+   web proxy is not an SSH listener, so a panel behind such a proxy needs a separate forwarded
+   port (or a stream/SNI passthrough at the edge), not `SSH_PORT=443` pointed at the web proxy.
+   The panel's own `ssh_dial_host` only falls back on the *host*; if `ssh_host` is loopback it
+   uses the public hostname and whatever `TUNNELGATE_SSH_PORT` says.
 3. If neither is possible, fix the install command by hand — but a router dialling loopback
    never works, so this is a stopgap.
 

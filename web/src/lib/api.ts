@@ -346,9 +346,9 @@ export const api = {
   deleteRouter: (id: string) =>
     request<void>(`/api/v1/routers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  rotateKey: (id: string) =>
+  rotateKey: (id: string, opts: { confirm?: boolean } = {}) =>
     request<{ bootstrap_token: string; bootstrap_expires_at: string; install_command: string; install_script_url: string; note: string }>(
-      `/api/v1/routers/${encodeURIComponent(id)}/rotate-key`,
+      `/api/v1/routers/${encodeURIComponent(id)}/rotate-key${opts.confirm ? '?confirm=true' : ''}`,
       { method: 'POST' },
     ),
 

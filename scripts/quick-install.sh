@@ -26,6 +26,7 @@ PANEL_BIND=127.0.0.1
 TUNNEL_BIND=127.0.0.1
 PUBLIC_SCHEME=https
 PROXY_HOPS=1
+SSH_PORT=22
 ADMIN_PASSWORD=""
 INSTALL_DIR=/opt/tunnelgate
 DATA_DIR=/var/lib/tunnelgate
@@ -100,6 +101,11 @@ OPTIONS
                            clientspecified in the sshd drop-in AND a firewall rule.
   --public-scheme http   scheme browsers use                       (default https)
   --proxy-hops N         how many proxies append X-Forwarded-For   (default 1)
+  --ssh-port N           port sshd listens on for routers         (default 22)
+                         - sshd keeps 22 listed as well, so your own SSH session
+                           survives; a non-default port also has to be reachable
+                           from the fleet (edge stream / port-forward). This script
+                           never opens it in ufw: it opens only the HTTP port.
   --admin-password PW    admin password (else generated, printed nowhere)
   --source DIR           install from this checkout instead of downloading
   --ref REF              git ref to download when piped            (default main)
@@ -197,6 +203,8 @@ while [ $# -gt 0 ]; do
         --public-scheme=*) PUBLIC_SCHEME=${1#*=}; shift ;;
         --proxy-hops) need_value "$@"; PROXY_HOPS=$2; shift 2 ;;
         --proxy-hops=*) PROXY_HOPS=${1#*=}; shift ;;
+        --ssh-port) need_value "$@"; SSH_PORT=$2; shift 2 ;;
+        --ssh-port=*) SSH_PORT=${1#*=}; shift ;;
         --admin-password) need_value "$@"; ADMIN_PASSWORD=$2; shift 2 ;;
         --admin-password=*) ADMIN_PASSWORD=${1#*=}; shift ;;
         --run-as) need_value "$@"; RUN_AS=$2; shift 2 ;;
@@ -281,6 +289,8 @@ case "$PROXY_HOPS" in
     ''|*[!0-9]*) die "--proxy-hops must be a whole number, 1 or more" ;;
 esac
 [ "$PROXY_HOPS" -ge 1 ] || die "--proxy-hops must be 1 or more"
+case "$SSH_PORT" in ''|*[!0-9]*) die "--ssh-port must be a number" ;; esac
+[ "$SSH_PORT" -ge 1 ] && [ "$SSH_PORT" -le 65535 ] || die "--ssh-port must be 1-65535"
 case "$HTTP_PORT" in ''|*[!0-9]*) die "--port must be a number" ;; esac
 case "$PANEL_PORT" in ''|*[!0-9]*) die "--panel-port must be a number" ;; esac
 [ "$HTTP_PORT" -ge 1 ] && [ "$HTTP_PORT" -le 65535 ] || die "--port must be 1-65535"
@@ -543,6 +553,7 @@ printf '     data          %s\n' "$DATA_DIR"
 printf '     environment   %s\n' "$ENV_FILE"
 printf '     panel bind    %s (nginx here dials %s)\n' "$PANEL_BIND" "$PANEL_DIAL"
 printf '     tunnel bind   %s (sshd reverse listeners)\n' "$TUNNEL_BIND"
+printf '     ssh dial      %s:%s (sshd listens on 22 and %s)\n' "$HOST" "$SSH_PORT" "$SSH_PORT"
 if [ "$DRY_RUN" -eq 1 ]; then
     warn "DRY RUN: nothing will be installed, written or started"
 fi
@@ -703,6 +714,20 @@ fi
 run install -d -m 0755 /etc/ssh/sshd_config.d
 if [ "$DRY_RUN" -eq 0 ]; then
     install -m 0644 "$REPO/deploy/sshd/tunnelgate.conf" /etc/ssh/sshd_config.d/tunnelgate.conf
+    # sshd's own Port directive REPLACES the default 22, so a single 'Port $SSH_PORT'
+    # would silently drop 22 - and with it the operator's own SSH session. Write both
+    # explicit Port lines in their own drop-in so the tunnel account's Match block in
+    # tunnelgate.conf stays byte-identical to the shipped file.
+    if [ "$SSH_PORT" != "22" ]; then
+        cat >/etc/ssh/sshd_config.d/10-tunnelgate-port.conf <<EOF
+# Written by scripts/quick-install.sh. Routers dial SSH on port $SSH_PORT.
+# Port 22 stays listed: a bare Port directive replaces the default 22, and dropping
+# 22 would break the operator's own SSH logins.
+Port 22
+Port $SSH_PORT
+EOF
+        chmod 0644 /etc/ssh/sshd_config.d/10-tunnelgate-port.conf
+    fi
     # sshd -t refuses to run without its privilege-separation directory, which ssh.service
     # normally creates at boot. On a host where sshd is not running yet, "Missing privilege
     # separation directory: /run/sshd" would abort the install for no real reason.
@@ -725,7 +750,10 @@ if [ "$DRY_RUN" -eq 0 ]; then
     #     existing connection alive even on hosts where KillMode=stop-on-failure would
     #     tear down children on a restart. Only take it when :22 is actually gone.
     ssh_listening() {
-        ss -ltn 2>/dev/null | grep -Eq '[:.]22[[:space:]]'
+        # Both 22 (the operator's own logins) and $SSH_PORT (what routers dial) must be
+        # present: a reload that returns while one of them is gone is a failure.
+        ss -ltn 2>/dev/null | grep -Eq '[:.]22[[:space:]]' || return 1
+        ss -ltn 2>/dev/null | grep -Eq "[:.]$SSH_PORT[[:space:]]" || return 1
     }
     wait_for_ssh() {
         attempt=0
@@ -737,13 +765,28 @@ if [ "$DRY_RUN" -eq 0 ]; then
         return 1
     }
     systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+    # On Debian 13 (and Ubuntu 24.04+) sshd is socket-activated: ssh.socket owns the
+    # listening sockets and sshd gets its descriptors from systemd, ignoring the Port
+    # lines in sshd_config. A second port therefore has to be added to the socket unit,
+    # or it is never opened. Only do this when ssh.socket is really the active unit.
+    if [ "$SSH_PORT" != "22" ] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
+        install -d -m 0755 /etc/systemd/system/ssh.socket.d
+        cat >/etc/systemd/system/ssh.socket.d/10-tunnelgate-port.conf <<EOF
+[Socket]
+ListenStream=
+ListenStream=22
+ListenStream=$SSH_PORT
+EOF
+        systemctl daemon-reload
+        systemctl restart ssh.socket
+    fi
     if wait_for_ssh; then
-        ok "sshd accepts the drop-in, was reloaded and :22 is listening"
+        ok "sshd accepts the drop-in, was reloaded and :22 is listening (routers dial :$SSH_PORT)"
     elif systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; then
         if wait_for_ssh; then
             ok "sshd accepts the drop-in; a reload lost the listener and a restart restored it"
         else
-            warn "sshd -t accepts the drop-in, but nothing is listening on :22 after a restart."
+            warn "sshd -t accepts the drop-in, but nothing is listening on :$SSH_PORT after a restart."
             warn "  KEEP THIS SHELL OPEN - your session survives, new logins do not."
             warn "  Recover with: systemctl restart ssh"
             warn "  Then: journalctl -u ssh -n 50 --no-pager; sshd -T | grep -i permitlisten"
@@ -752,6 +795,12 @@ if [ "$DRY_RUN" -eq 0 ]; then
         warn "could not reload or restart ssh/sshd."
         warn "  KEEP THIS SHELL OPEN. Check: systemctl status ssh; sshd -t"
     fi
+fi
+if [ "$SSH_PORT" != "22" ]; then
+    warn "routers will dial SSH on $HOST:$SSH_PORT; sshd now listens on 22 AND $SSH_PORT"
+    warn "  this script opened only $HTTP_PORT in ufw and cannot configure your edge:"
+    warn "  make $SSH_PORT reachable from the fleet yourself (ufw allow $SSH_PORT/tcp,"
+    warn "  a port-forward, or an edge TCP stream) before installing a router."
 fi
 
 # ---------------------------------------------------------------- 5. dirs + env
@@ -879,8 +928,10 @@ TUNNELGATE_DATA_DIR=$DATA_DIR
 # dropbear and the installer would refuse with "HOST KEY MISMATCH". If port 22 is
 # NOT reachable at the public name (a proxy that only forwards 443, or a LAN-only
 # fleet), set this to an address routers CAN reach - that is the one case where it
-# must not stay 127.0.0.1.
+# must not stay 127.0.0.1. TUNNELGATE_SSH_PORT is the port routers dial; --ssh-port
+# changed it here and sshd listens on 22 and that port.
 TUNNELGATE_SSH_HOST=127.0.0.1
+TUNNELGATE_SSH_PORT=$SSH_PORT
 TUNNELGATE_SSH_USER=tunnelgate
 TUNNELGATE_AUTHORIZED_KEYS_PATH=$AUTHORIZED_KEYS
 # Empty: authorized_keys is re-read on the next authentication, so a new key
@@ -1338,8 +1389,8 @@ TunnelGate is installed on this host.
   through nginx (your proxy forwards here)   http://<this host>:$HTTP_PORT
   panel listens on                           $PANEL_BIND:$PANEL_PORT  (nginx dials $PANEL_DIAL)
   tunnel listeners bind                      $TUNNEL_BIND (sshd, ports 20000-30000)
-  routers dial ssh at                        $HOST:22  (from PUBLIC_URL; the environment file
-                                             keeps ssh host at 127.0.0.1 for doctor's own probe)
+  routers dial ssh at                        $HOST:$SSH_PORT  (from PUBLIC_URL; the environment
+                                             file keeps ssh host at 127.0.0.1 for doctor's probe)
   public name                                $PUBLIC_URL
   routers                                    $SUMMARY_ROUTERS
   admin user                                 admin
@@ -1406,10 +1457,12 @@ $SUMMARY_SECURITY
   * The audit log records the address your proxy reports. With --proxy-hops 1 that is
     the proxy's own, which is unforgeable but shared by every client.
 $SUMMARY_TUNNEL
-  * Routers dial ssh at $HOST:22 - the public name, which is right only if port 22 is
-    reachable there. If your proxy forwards just 80/443, or the fleet is LAN-only, set
-    the ssh host setting in $ENV_FILE to an address routers CAN reach (a LAN address is
-    a perfectly good answer) and restart $SERVICE. Leaving it loopback is not an option
+  * Routers dial ssh at $HOST:$SSH_PORT - the public name, which is right only if that
+    port is reachable there. If your proxy forwards just 80/443, or the fleet is LAN-only,
+    set the ssh host/port in $ENV_FILE to an address routers CAN reach (a LAN address is
+    a perfectly good answer) and restart $SERVICE. A port other than 22 must also be
+    opened at your edge (a TCP stream, a port-forward, or ufw allow $SSH_PORT/tcp);
+    quick-install.sh cannot do that for you. Leaving the host loopback is not an option
     the panel silently works around: a router told to dial 127.0.0.1 reaches its OWN
     sshd and the install fails on the host-key pin with "HOST KEY MISMATCH".
   * Back up, separately and together: $DATA_DIR/tunnelgate.db,

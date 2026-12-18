@@ -345,6 +345,13 @@ retries forever; run the uninstaller on the router to stop that.
 
 ### `POST /api/v1/routers/{id}/rotate-key` *(operator)*
 
+The request carries `?confirm=true` for a router that already has an installed key. Without it
+the endpoint refuses with `409 rotate_confirmation_required` and leaves the key, the status and
+the listeners untouched, so a mis-click or a stale tab cannot revoke a live tunnel's credential.
+The response error carries `details.requires_confirmation` so a client can tell this refusal
+from a permission error. A router that has never exchanged a key has nothing live to lose and
+rotates on a plain request.
+
 → `200` `RotateKeyOut`:
 
 ```json
@@ -359,6 +366,9 @@ retries forever; run the uninstaller on the router to stop that.
 
 The old key is revoked **at once** and the ports are retained, so a re-install lands on the same
 vhost and listener. Status returns to `pending` until the router exchanges the new token.
+
+The audit row `router.rotate` records `details.confirmed`, so an unexplained rotation in the
+audit log is visibly distinguishable from one an operator confirmed.
 
 ### `GET /api/v1/routers/{id}/script` *(operator)*
 
@@ -971,7 +981,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
- "version": "1.7.1",
+ "version": "1.7.2",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

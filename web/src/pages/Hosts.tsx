@@ -15,6 +15,7 @@ import { HostsTable, COLUMNS } from '../components/HostsTable'
 import type { ColumnId, Sort, SortKey } from '../components/HostsTable'
 import { EmptyState, ErrorState, InlineAlert, TableSkeleton } from '../components/States'
 import { ConfirmDialog, Modal } from '../components/Modal'
+import { RotateKeyDialog } from '../components/RotateKeyDialog'
 import { useToast } from '../components/Toast'
 import { copyText } from '../lib/clipboard'
 
@@ -167,7 +168,7 @@ export function HostsPage() {
   })
 
   const rotateMutation = useMutation({
-    mutationFn: (id: string) => api.rotateKey(id),
+    mutationFn: (id: string) => api.rotateKey(id, { confirm: true }),
     onSuccess: (data, id) => {
       setRotateTarget(null)
       void invalidate()
@@ -602,14 +603,13 @@ export function HostsPage() {
         loading={deleteMutation.isPending}
       />
 
-      <ConfirmDialog
+      <RotateKeyDialog
         open={rotateTarget !== null}
+        routerName={rotateTarget?.name ?? 'router'}
+        installed={Boolean(rotateTarget?.installed)}
+        loading={rotateMutation.isPending}
         onClose={() => setRotateTarget(null)}
         onConfirm={() => rotateTarget && rotateMutation.mutate(rotateTarget.id)}
-        title={`Rotate the key for ${rotateTarget?.name ?? 'router'}?`}
-        description="The current key stops working immediately. A new one-line install command is generated and shown once - the router re-registers when you run it."
-        confirmLabel="Rotate key"
-        loading={rotateMutation.isPending}
       />
 
       <ScriptDialog

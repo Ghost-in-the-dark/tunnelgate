@@ -299,7 +299,20 @@ def test_rotate_key_revokes_and_reissues(api, admin_client, db, settings):
     row.remote_port = settings.port_min
     row.status = "online"
     db.commit()
-    r = admin_client.post(f"/api/v1/routers/{created['id']}/rotate-key")
+    # An installed key must not be revoked by an accidental request: without the explicit
+    # confirmation the endpoint refuses and leaves the credential untouched.
+    refused = admin_client.post(f"/api/v1/routers/{created['id']}/rotate-key")
+    assert refused.status_code == 409
+    err = refused.json()["error"]
+    assert err["code"] == "rotate_confirmation_required"
+    assert err["details"]["requires_confirmation"] is True
+    db.expire_all()
+    row = db.get(Router, created["id"])
+    assert row.public_key is not None
+    assert row.revoked_at is None
+    assert row.status == "online"
+
+    r = admin_client.post(f"/api/v1/routers/{created['id']}/rotate-key?confirm=true")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["bootstrap_token"]
@@ -310,6 +323,14 @@ def test_rotate_key_revokes_and_reissues(api, admin_client, db, settings):
     assert row.public_key is None
     assert row.revoked_at is not None
     assert row.remote_port == settings.port_min  # ports survive a rotation
+
+
+def test_rotating_a_fresh_router_needs_no_confirmation(api, admin_client, db):
+    """A router that never exchanged a key has nothing live to lose."""
+    created = api.create_router("Fresh Rotate")
+    r = admin_client.post(f"/api/v1/routers/{created['id']}/rotate-key")
+    assert r.status_code == 200, r.text
+    assert r.json()["bootstrap_token"]
 
 
 # --------------------------------------------------------------------------- status / phase

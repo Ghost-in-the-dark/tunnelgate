@@ -8,6 +8,30 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.7.2] - 2026-12-18
+
+### Added
+
+- **SSH on a public port other than 22.** `scripts/quick-install.sh` and `scripts/setup-server.sh`
+  take `--ssh-port N`: sshd keeps 22 listed (a `Port 22` + `Port N` drop-in, plus an
+  `ssh.socket` drop-in on socket-activated hosts) so the operator's own session survives, and
+  `TUNNELGATE_SSH_PORT=N` is written to the environment file. Neither script opens the port in
+  ufw or configures an edge proxy - a forwarded port or stream passthrough stays the operator's
+  job, and the help/install summary says so.
+- **Accidental key reissue is refused.** `POST /api/v1/routers/{id}/rotate-key` now requires
+  `?confirm=true` for a router that already has a key and answers `409
+  rotate_confirmation_required` (with `details.requires_confirmation`) otherwise, leaving the
+  key, status and listeners untouched. A router that never exchanged a key still rotates on a
+  plain request. The audit row records whether the rotation was confirmed. In the UI, rotating
+  an installed router asks for the router's name to be typed first - the same pattern as delete.
+
+### Changed
+
+- `docs/CONFIGURATION.md` Trap 13 now covers the SSH **port**: only the host falls back to the
+  public origin, a TLS-terminating 443 proxy is not an SSH listener, and a panel behind one
+  needs a forwarded port (or stream passthrough) with `TUNNELGATE_SSH_HOST` and
+  `TUNNELGATE_SSH_PORT` naming that endpoint.
+
 ## [1.7.1] - 2026-12-18
 
 ### Fixed

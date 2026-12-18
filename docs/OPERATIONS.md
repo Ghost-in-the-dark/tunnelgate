@@ -101,6 +101,12 @@ Panel → **Add router** → name → copy command → run on the router. The wi
 ports and vhost, and gives a new install command. The router's status returns to `pending`
 until it exchanges the token. Until then its LuCI vhost answers `502`.
 
+An **installed** router asks for its name to be typed before it rotates, and the API refuses
+without `?confirm=true` (`409 rotate_confirmation_required`): the old key stops authenticating
+at once and the tunnel stays down until the new install command has been run on the router. A
+router that has never completed an exchange has no live key to revoke and rotates on a plain
+request. The `router.rotate` audit entry records whether the rotation was confirmed.
+
 ### Delete a router
 
 Removes the key line, releases both ports, deletes the row and regenerates nginx routes; the

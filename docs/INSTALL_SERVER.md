@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.1/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.7.1
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.2/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.7.2
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -103,11 +103,23 @@ that out loud, so a run that would have prompted fails instead of picking silent
 
 # one public name only: accept the shared origin explicitly
 ... | sudo sh -s -- --host gate.example.com --allow-shared-origin
+
+# public SSH on a forwarded port, not 22 (edge stream / port-forward -> this sshd)
+... | sudo sh -s -- --host gate.example.com --ssh-port 9445
 ```
 
 `--proxy-hops` is how many proxies append `X-Forwarded-For`; set it and
 `TUNNELGATE_TRUSTED_PROXIES` to the addresses the panel actually sees (see
 [Behind a reverse proxy](#behind-a-reverse-proxy-or-load-balancer)).
+
+`--ssh-port` changes the port routers dial (`TUNNELGATE_SSH_PORT`). sshd is configured by a
+`Port` drop-in to keep listening on **22 as well**, so your own SSH session survives; when the
+host uses systemd socket activation an `ssh.socket` drop-in is added too. The script does not
+open the new port in ufw and does not configure your edge proxy: a TCP stream or port-forward
+from that public port to this host's sshd, or a port on the host the proxy forwards, is what
+makes it reachable from the fleet. A TLS-terminating web proxy on 443 is **not** an SSH
+listener - give routers a port your edge actually streams, and confirm with
+`ssh-keyscan -p <port> <host>` from outside before installing a router.
 
 The merged layout costs origin isolation - a router page shares the panel's origin, can use the
 operator's session and can read the other routers' LuCI. That is a documented, deliberate trade,
@@ -140,6 +152,7 @@ every flag.
 | `TUNNELGATE_TRUSTED_PROXIES=[...]` unquoted in the env file | systemd strips the inner quotes, pydantic-settings fails to parse it, the panel never starts |
 | `TUNNELGATE_PROXY_RELOAD_COMMAND` set | the unit runs `NoNewPrivileges=yes`, so the panel cannot reload nginx; the shipped `.path`/`.service` pair does it as root instead |
 | `sshd -t` passes but the reload loses the listener | new logins are refused while the install reports success - the script checks `:22` after every reload and escalates to a restart only if it is gone |
+| the public port is a TLS proxy (`443`) and `TUNNELGATE_SSH_PORT=443` | the entry point looks open but terminates HTTPS: SSH's banner gets `400 Bad Request` and key exchange never starts. A reverse proxy in front of the panel needs a stream/SNI passthrough or a separate forwarded port; the panel's sshd must listen on a port that reaches it. Confirm with `ssh-keyscan -p <port> <host>` from outside the network |
 | `app.cli doctor` run as `tunnelgate` | a false FAIL on the routes include (it cannot read the private key or the pid file) - run it as `root` |
 | a `web/dist` that was never built | the API works and every page 404s - the script builds it and warns when it cannot |
 | `systemctl restart` returning while the panel is still failing | the unit is "active" for a moment even when the panel cannot bind, so an install looking only at the unit exits 0 into a panel that never serves - the script polls `/api/v1/health` and stops with the journal when it does not answer |
@@ -1221,7 +1234,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.7.1
+  | sudo sh -s -- --ref v1.7.2
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1258,7 +1271,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.7.1
+git fetch --tags && git checkout v1.7.2
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

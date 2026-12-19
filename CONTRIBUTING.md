@@ -85,13 +85,18 @@ pre-commit install
 | `prettier --single-quote --print-width 100` | `web/src/**/*.{ts,tsx,css}` |
 | `python-import-smoke` (local) | `python -c "import sys; sys.path.insert(0, '.'); from app.main import app"` whenever `app/**/*.py` changes |
 | `no-private-keys` (local) | refuses any commit containing `BEGIN (OPENSSH\|RSA\|EC\|DSA) PRIVATE KEY` |
+| `gitleaks` | scans the staged changes for secrets (API keys, tokens, private keys) with `.gitleaks.toml`; flagged placeholders are allowlisted narrowly |
 
 The private-key hook is not decorative: TunnelGate's whole design assumes the panel never stores a
 router's private key, so key material in the tree is treated as a defect.
 
+`gitleaks` runs the default ruleset plus `.gitleaks.toml`, which allowlists only the exact
+placeholders and test fixtures the default rules flag (`<token>` in the install command, the
+12-character throwaway test password, and the fake PEM block in the installer's JSON-reader test).
+
 ## What CI runs
 
-Four jobs, all on every push to `main`, every tag `v*` and every pull request.
+Five jobs, all on every push to `main`, every tag `v*` and every pull request.
 
 **backend (lint + tests)** - Python 3.13:
 
@@ -121,6 +126,10 @@ then `pytest -q tests/test_installer.py`.
 `deploy/env/tunnelgate.env.example`; `nginx -t` for `deploy/nginx/tunnelgate.conf` inside
 `nginx:1.27-alpine` with a stub certificate and route include; `systemd-analyze verify` on
 `deploy/systemd/*.service`.
+
+**secret scan (gitleaks)**: checks out the full history (`fetch-depth: 0`) and runs
+`gitleaks/gitleaks-action@v2` with `.gitleaks.toml`, so a credential committed anywhere in the
+history fails the run.
 
 Reproduce the checks you touched before pushing rather than waiting for CI:
 

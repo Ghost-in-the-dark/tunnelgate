@@ -61,3 +61,9 @@ repos:
             echo "PRIVATE KEY material found in the files above; refusing to commit" >&2; exit 1; fi'
         language: system
         pass_filenames: false
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.28.0
+    hooks:
+      - id: gitleaks
+        args: ["--redact", "--verbose"]

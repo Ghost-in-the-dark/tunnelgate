@@ -185,3 +185,15 @@ jobs:
           done
           [ "$failed" -eq 0 ] || { echo "::error::systemd-analyze verify reported issues in deploy/systemd"; exit 1; }
           echo "all systemd units verify clean"
+
+  secrets:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

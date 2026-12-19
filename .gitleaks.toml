@@ -1,0 +1,25 @@
+title = "TunnelGate gitleaks configuration"
+
+# The default ruleset catches API keys, tokens, private keys and credentials.
+# Everything it flags in this repository today is a placeholder, a comment or a test
+# fixture, so the allowlist is deliberately narrow: it matches those exact lines only,
+# and the files stay scanned for anything else.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Placeholder tokens, documentation examples and test fixtures"
+regexTarget = "line"
+regexes = [
+  # The router install command the panel hands out quotes a literal <token> placeholder.
+  '''TK='<token>'; U='https://panel\.example\.com/api/v1/routers/install\?os=linux' ''',
+  # curl -u "$TK:" / wget --password=x in the generated install command, and the
+  # comment that explains curl's -u "TOKEN:" challenge form.
+  '''-u "\$TK:"''',
+  '''--password=x''',
+  '''"TOKEN:" sends base64\(TOKEN:\)''',
+  # 12-character throwaway password used to exercise the password policy in tests.
+  '''"password": "a1b2c3d4e5f6"''',
+  # Fake PEM block that exercises the installer's JSON reader in tests.
+  '''-----BEGIN OPENSSH PRIVATE KEY-----''',
+]

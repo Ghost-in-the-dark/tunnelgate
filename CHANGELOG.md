@@ -225,8 +225,7 @@ automatically on their next heartbeat.
 ## [1.4.0] - 2026-12-15
 
 Security hardening from the December 2026 penetration test of a live deployment.
-Every item below is either a code change or a documented
-operational requirement.
+Every item below is either a code change or a documented operational requirement.
 
 ### Security
 
@@ -266,8 +265,8 @@ operational requirement.
   `viewer` included, reads all rows, including routers without a grant. Documented in
   `docs/SECURITY.md` §8 and §10 item 12, `docs/API.md` Audit, and `docs/OPERATIONS.md` §7.
 - **External services (WP-2).** `docs/OPERATIONS.md` §7 notes that a third-party proxy's
-  `external-controller` on a router is outside TunnelGate and must be hardened or accepted on
-  the router.
+  `external-controller` API on a router is outside TunnelGate and must be hardened or accepted
+  on the router.
 - **Edge TLS flake (WP-9).** Already documented in `docs/OPERATIONS.md` (alert 112 /
   unrecognized name).
 - **Operator docs** cover the 66 settings count, the new probe flag, argv-only reload commands,
@@ -277,8 +276,8 @@ operational requirement.
 
 A patch release for the two things that make a router's own web interface unusable through the
 panel, plus the console that never opened. All three were found by driving the real stack against
-a real OpenWrt device (OpenWrt 25.x, dropbear), and none of them could be
-seen by reading the code: each one degrades into a page that renders *almost* correctly, which is
+an OpenWrt 25.x device running dropbear, and none of them could be seen by
+reading the code: each one degrades into a page that renders *almost* correctly, which is
 why they survived 1.3.0 and 1.3.1.
 
 ### Fixed

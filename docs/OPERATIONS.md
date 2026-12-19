@@ -273,8 +273,9 @@ ls -dt /var/backups/tunnelgate/update-* | tail -n +6 | xargs -r rm -rf   # keep 
   terminates TLS, restrict `:80` (and the behind-proxy `:8089` fallback) to the proxy's address
   with nftables or ufw; otherwise anyone on the LAN can post credentials over cleartext and skip
   the edge. See `docs/INSTALL_SERVER.md` §2 "Restrict the plain-HTTP listener".
-* **External services on the router are outside this panel.** A third-party proxy's `external-controller`
-  (commonly `high port`) is not part of TunnelGate. If it listens on a LAN address with CORS `*`,
+* **External services on the router are outside this panel.** A third-party proxy's
+  `external-controller` API (commonly on a high port) is not part of TunnelGate. If it listens
+  on a LAN address with CORS `*`,
   bind it to loopback or put it behind TLS + authentication on the router; if you accept the
   risk, record that in the deployment's risk register. The panel cannot detect or fix it.
 * Review `GET /api/v1/audit?action=router.exchange` weekly: every row should correspond to a

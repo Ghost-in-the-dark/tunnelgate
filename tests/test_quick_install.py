@@ -91,9 +91,7 @@ def test_edge_proxy_renders_realip_lines_into_both_vhosts() -> None:
         assert "    real_ip_recursive on;" in directives, template.name
         server = text.index("server {")
         assert (
-            server
-            < text.index("set_real_ip_from 192.0.2.10;")
-            < text.index("client_max_body_size")
+            server < text.index("set_real_ip_from 192.0.2.10;") < text.index("client_max_body_size")
         )
         assert "server_name" in text[: text.index("set_real_ip_from 192.0.2.10;")]
 

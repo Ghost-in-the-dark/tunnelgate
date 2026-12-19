@@ -176,6 +176,7 @@ def router_out(item: Router, *, token: BootstrapToken | None = None, settings=No
         model=item.model,
         openwrt_version=item.openwrt_version,
         mac=item.mac,
+        lan_ip=item.lan_ip,
         client_ip=item.client_ip,
         client_version=item.client_version,
         agent_version=agent_bundle.shipped_agent_version(),
@@ -320,6 +321,7 @@ async def list_routers(
                 Router.slug.ilike(needle),
                 Router.hostname.ilike(needle),
                 Router.mac.ilike(needle),
+                Router.lan_ip.ilike(needle),
                 Router.client_ip.ilike(needle),
             )
         )

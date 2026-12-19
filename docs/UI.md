@@ -96,7 +96,7 @@ one carries an accent border and a "filtered" tag. Total / Needs attention /
 Connected / Pending install map to the list envelope's own counters, so the card
 and the table can never disagree.
 
-**Table columns:** friendly name + slug, system hostname + reported IP, group,
+**Table columns:** friendly name + slug, system hostname with the router-reported LAN IP and the observed/reported IP (`client_ip`) under it, group,
 OS (with firmware under it), agent version, connection pill, integrations, a
 freshness bar for the last heartbeat, uptime, last seen, row menu. All but name
 and the menu can be hidden from the Columns menu, and the choice survives a
@@ -141,12 +141,15 @@ plain confirmation.
 ### 5.4 Router detail
 
 Header: breadcrumb, name, status pill, integration badges, a mono line with slug,
-hostname, client IP and the short id, then the actions - Open LuCI (disabled with
+hostname, the router-reported LAN IP (`lan_ip`), the observed/reported IP (`client_ip`)
+and the short id, then the actions - Open LuCI (disabled with
 a reason unless the router is online and has a URL), Console (enabled while the
 router is online; the console page itself explains any missing key and offers to
 provision it), Rotate key, and an overflow menu for copy-URL and delete.
 
-**Overview** - four cards (Tunnel, LuCI health, Uptime, Agent), a facts list, the
+**Overview** - four cards (Tunnel, LuCI health, Uptime, Agent), a facts list (including
+**LAN IP**, the address the router reports for itself, shown before **Reported IP**, the
+request source address the panel observed), the
 public route with copy, an activity timeline, and the connection phase with the
 agent's own message. A field the agent has not reported shows an em dash, never a
 guess.

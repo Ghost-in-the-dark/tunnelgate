@@ -8,6 +8,55 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.7.4] - 2026-12-19
+
+### Added
+
+- **Real client IP behind an edge proxy.** When TunnelGate's own nginx sits behind another
+  proxy (for example NPMplus at `192.0.2.10`) that appends the client address to
+  `X-Forwarded-For`, TunnelGate nginx used to append its own peer (the edge) and the panel
+  recorded the edge address in `client_ip`, the audit log and rate limits. `scripts/quick-install.sh`
+  takes a repeatable `--edge-proxy ADDR` (also a comma-separated list; a bare IP or CIDR
+  network, no scheme/port/hostname). With it, the rendered panel vhost
+  (`deploy/nginx/tunnelgate-behind-proxy.conf`) and, in the separate gateway layout, the
+  gateway vhost (`deploy/nginx/tunnelgate-gateway-behind-proxy.conf`) receive
+  `set_real_ip_from <ADDR>;` (one line per address), `real_ip_header X-Forwarded-For;` and
+  `real_ip_recursive on;` after `server_name`. nginx's `http_realip_module` makes
+  `$remote_addr` the real client before TunnelGate nginx appends it to `X-Forwarded-For` and
+  passes it to uvicorn; the app defaults (`TUNNELGATE_TRUSTED_PROXIES=['127.0.0.1','::1']`,
+  `TUNNELGATE_FORWARDED_ALLOW_HOPS=1`) stay unchanged. Without `--edge-proxy` the marker line
+  in the vhost renders as a comment explaining that the audit log records the edge proxy's
+  address, not the client's, and how to fix it (the template keeps a commented example, and
+  `TUNNELGATE_TRUSTED_PROXIES` still lists only loopback because nginx itself is the panel's
+  only peer). Requires nginx built with `--with-http_realip_module` (Debian/Ubuntu nginx does).
+- **Router-reported LAN IP.** `RouterOut` (and therefore `GET /api/v1/routers`,
+  `GET /api/v1/routers/{id}` and the bootstrap exchange response where applicable) gains a
+  nullable string field `lan_ip` - the router's own LAN address (for example `br-lan`
+  `192.168.50.150`) reported by the agent. The agent reports `lan_ip` in both the bootstrap
+  exchange request (`BootstrapReport`) and every heartbeat (`HeartbeatIn`), and its
+  `CLIENT_VERSION` is bumped `1.1` -> `1.2`; agents from 1.1 onward self-update
+  automatically, so a 1.1 agent pulls 1.2 on its next heartbeat and starts reporting `lan_ip`.
+  `client_ip` keeps its meaning - the observed source address of the request, now the real
+  client after the nginx realip fix. The web UI shows the LAN IP as `LAN IP` before `Reported IP`
+  in the router detail's Host facts, shows `lan_ip` and `client_ip` under the hostname in the
+  router list, and the API `q` filter also matches `lan_ip`. LAN IP is purely informational
+  and is not used for routing or security decisions (the router can report anything; same trust
+  level as hostname/model).
+
+### Changed
+
+- `docs/INSTALL_SERVER.md` §7 covers a proxy in front of this host's nginx (realip), the new
+  `--edge-proxy` option and its failure mode; `docs/SECURITY.md` §7 describes the two trust
+  layers (nginx realip and the app's loopback `TRUSTED_PROXIES`); `docs/API.md`,
+  `docs/INSTALL_ROUTER.md`, `docs/UI.md` and `docs/OPERATIONS.md` document `lan_ip`,
+  agent 1.2 and edge-proxy troubleshooting.
+
+**Upgrade note:** existing installs should re-run `scripts/quick-install.sh` (or add the
+realip block to their panel vhost by hand / pass `--edge-proxy`). The database needs a new
+nullable column `routers.lan_ip`: `ALTER TABLE routers ADD COLUMN lan_ip VARCHAR(64);`
+(`python -m app.cli check-schema` prints it). Router agents 1.1 self-update to 1.2
+automatically on their next heartbeat.
+
 ## [1.7.3] - 2026-12-19
 
 ### Added

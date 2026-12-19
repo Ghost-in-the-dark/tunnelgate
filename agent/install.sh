@@ -46,7 +46,7 @@ set -u
 # explicitly below, so this default never gets in the way.
 umask 077
 
-CLIENT_VERSION="1.1"
+CLIENT_VERSION="1.2"
 EXCHANGE_PATH="/api/v1/routers/bootstrap/exchange"
 
 # Absolute paths on a real OpenWrt install. Each can be redirected for testing (the test
@@ -605,6 +605,21 @@ detect_mac() {
     done
 }
 
+# The router's LAN address (br-lan), reported so the panel can show where the router
+# lives on its own network. Not the address the panel observes the request coming from:
+# behind NAT or an edge proxy that is a WAN address or the proxy's, never the LAN one.
+detect_lan_ip() {
+    _lan=""
+    if command -v ip >/dev/null 2>&1; then
+        _lan=$(ip -4 -o addr show dev br-lan 2>/dev/null | sed -n 's/.* inet \([0-9][0-9.]*\)\/.*/\1/p' | head -n 1)
+        [ -n "$_lan" ] || _lan=$(ip -4 -o addr show scope global 2>/dev/null | sed -n 's/.* inet \([0-9][0-9.]*\)\/.*/\1/p' | head -n 1)
+    fi
+    if [ -z "$_lan" ] && command -v ubus >/dev/null 2>&1; then
+        _lan=$(ubus call network.interface.lan status 2>/dev/null | sed -n 's/.*"address": "\([0-9][0-9.]*\)".*/\1/p' | head -n 1)
+    fi
+    printf '%s' "$_lan" | tr -cd '0-9.' | cut -c1-64
+}
+
 # json_quote <value>: JSON string literal without jq.
 json_quote() {
     printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n\r\t')"
@@ -1007,7 +1022,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.1"
+CLIENT_VERSION="1.2"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -1433,6 +1448,21 @@ post() {
     return 1
 }
 
+# The router's LAN address (br-lan), reported so the panel can show where the router
+# lives on its own network. Not the address the panel observes the request coming from:
+# behind NAT or an edge proxy that is a WAN address or the proxy's, never the LAN one.
+detect_lan_ip() {
+    _lan=""
+    if command -v ip >/dev/null 2>&1; then
+        _lan=$(ip -4 -o addr show dev br-lan 2>/dev/null | sed -n 's/.* inet \([0-9][0-9.]*\)\/.*/\1/p' | head -n 1)
+        [ -n "$_lan" ] || _lan=$(ip -4 -o addr show scope global 2>/dev/null | sed -n 's/.* inet \([0-9][0-9.]*\)\/.*/\1/p' | head -n 1)
+    fi
+    if [ -z "$_lan" ] && command -v ubus >/dev/null 2>&1; then
+        _lan=$(ubus call network.interface.lan status 2>/dev/null | sed -n 's/.*"address": "\([0-9][0-9.]*\)".*/\1/p' | head -n 1)
+    fi
+    printf '%s' "$_lan" | tr -cd '0-9.' | cut -c1-64
+}
+
 # send_heartbeat [console_installed_flag] -> prints HTTP status
 send_heartbeat() {
     _hostname=$(uname -n 2>/dev/null)
@@ -1444,6 +1474,7 @@ send_heartbeat() {
     fi
     _uptime=$(cut -d. -f1 /proc/uptime 2>/dev/null)
     [ -n "$_uptime" ] || _uptime=0
+    _lan_ip=$(detect_lan_ip)
     # Nothing below can work without the private directory, and a credential must never be
     # written to a path this process did not create itself.
     make_tmp_dir || {
@@ -1455,6 +1486,7 @@ send_heartbeat() {
         printf ',"model":%s' "$(json_quote "$_model")"
         printf ',"openwrt_version":%s' "$(json_quote "$_openwrt")"
         printf ',"uptime_seconds":%s' "$_uptime"
+        [ -n "$_lan_ip" ] && printf ',"lan_ip":%s' "$(json_quote "$_lan_ip")"
         printf ',"client_version":%s' "$(json_quote "$CLIENT_VERSION")"
         [ "$1" = "1" ] && printf ',"console_installed":true'
         # The rpcd session the panel injects as LuCI's cookie (or "" to clear a stale one).
@@ -2171,6 +2203,7 @@ build_report() {
     _model=$(detect_model)
     _version=$(detect_openwrt_version)
     _mac=$(detect_mac)
+    _lan=$(detect_lan_ip)
     _uptime=$(detect_uptime)
 
     {
@@ -2178,6 +2211,7 @@ build_report() {
         printf ',"model":%s' "$(json_quote "$_model")"
         printf ',"openwrt_version":%s' "$(json_quote "$_version")"
         [ -n "$_mac" ] && printf ',"mac":%s' "$(json_quote "$_mac")"
+        [ -n "$_lan" ] && printf ',"lan_ip":%s' "$(json_quote "$_lan")"
         printf ',"uptime_seconds":%s' "$_uptime"
         printf ',"client_version":%s' "$(json_quote "$CLIENT_VERSION")"
         # The credential in the body: the only channel a pre-24.10 uclient-fetch can offer.

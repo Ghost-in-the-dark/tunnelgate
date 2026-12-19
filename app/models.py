@@ -139,6 +139,10 @@ class Router(Base):
     model: Mapped[str | None] = mapped_column(String(128), default=None)
     openwrt_version: Mapped[str | None] = mapped_column(String(64), default=None)
     mac: Mapped[str | None] = mapped_column(String(32), default=None)
+    # The router's own LAN address (br-lan), reported by the agent. Distinct from client_ip,
+    # which is the address the panel OBSERVED the request coming from: behind NAT or an edge
+    # proxy that is a WAN address or the proxy's, never the router's LAN address.
+    lan_ip: Mapped[str | None] = mapped_column(String(64), default=None)
     client_ip: Mapped[str | None] = mapped_column(String(64), default=None)
     client_version: Mapped[str | None] = mapped_column(String(32), default=None)
     uptime_seconds: Mapped[int | None] = mapped_column(Integer, default=None)

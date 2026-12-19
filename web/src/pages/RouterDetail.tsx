@@ -183,6 +183,12 @@ export function RouterDetailPage() {
                   <span>{router.slug}</span>
                   <span aria-hidden="true">·</span>
                   <span>{router.hostname ?? 'no hostname yet'}</span>
+                  {router.lan_ip ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{router.lan_ip}</span>
+                    </>
+                  ) : null}
                   {router.client_ip ? (
                     <>
                       <span aria-hidden="true">·</span>
@@ -516,6 +522,7 @@ function OverviewTab({
             <FactRow label="Model" value={router.model} />
             <FactRow label="Firmware" value={router.openwrt_version} mono />
             <FactRow label="MAC" value={formatMac(router.mac)} mono />
+            <FactRow label="LAN IP" value={router.lan_ip} mono />
             <FactRow label="Reported IP" value={router.client_ip} mono />
             <FactRow
               label="Key fingerprint"

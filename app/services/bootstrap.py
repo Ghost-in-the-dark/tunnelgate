@@ -178,6 +178,8 @@ def exchange_token(
         value = data.get(field)
         if value:
             setattr(router, field, str(value)[:128])
+    if data.get("lan_ip"):
+        router.lan_ip = str(data["lan_ip"])[:64]
     if data.get("uptime_seconds") is not None:
         router.uptime_seconds = int(data["uptime_seconds"])
     if ip:

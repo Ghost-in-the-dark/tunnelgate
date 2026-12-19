@@ -138,6 +138,7 @@ def test_exchange_records_the_reported_metadata(api, db):
         "model": "GL-MT3000",
         "openwrt_version": "23.05.5",
         "mac": "aa:bb:cc:dd:ee:ff",
+        "lan_ip": "192.168.50.150",
         "uptime_seconds": 1234,
         "client_version": "1.0.0",
     }
@@ -148,6 +149,7 @@ def test_exchange_records_the_reported_metadata(api, db):
     assert row.model == "GL-MT3000"
     assert row.openwrt_version == "23.05.5"
     assert row.mac == "aa:bb:cc:dd:ee:ff"
+    assert row.lan_ip == "192.168.50.150"
     assert row.uptime_seconds == 1234
     assert row.client_version == "1.0.0"
     assert row.client_ip

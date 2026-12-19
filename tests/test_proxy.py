@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -1473,6 +1474,169 @@ def test_the_plain_http_gateway_vhost_pair_is_accepted_by_nginx(
     assert not any(line.strip().startswith("server {") for line in _directives(rendered))
     code, output = _two_vhost_parse(tmp_path, rendered, panel=PANEL_VHOST, gateway=GATEWAY_VHOST)
     assert code == 0, output
+
+
+def _render_vhost_with_edge_proxy(template: Path, edge_proxy: str) -> str:
+    """Run the installer's own realip rewriter over a shipped vhost template."""
+    script_path = REPO / "scripts" / "quick-install.sh"
+    text = script_path.read_text()
+    start = text.index("render_edge_proxy() {")
+    end = text.index("\n}\n", start) + len("\n}\n")
+    function = text[start:end]
+    script = (
+        "set -eu\n"
+        + function
+        + "\nEDGE_PROXY="
+        + shlex.quote(edge_proxy)
+        + "\nrender_edge_proxy < "
+        + shlex.quote(str(template))
+        + "\n"
+    )
+    result = subprocess.run(
+        ["sh", "-c", script], capture_output=True, text=True, check=False, cwd=REPO
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@pytest.mark.parametrize(
+    "edge_proxy", ["", "192.0.2.10", "192.0.2.10,10.0.0.0/8"], ids=["none", "one", "list"]
+)
+@requires_nginx
+def test_the_edge_proxy_vhost_pair_is_accepted_by_nginx(tmp_path, settings, edge, db, edge_proxy):
+    """Both shipped vhosts, rendered by the installer's realip rewriter, must parse.
+
+    The marker sits inside each server block; a rendering that put realip directives at
+    http level, or dropped the marker without replacing it, would fail here rather than
+    in production.
+    """
+    _plain_http_path_settings(settings)
+    rendered = render_nginx(load_routes(db), settings)
+    panel_text = _render_vhost_with_edge_proxy(PANEL_VHOST, edge_proxy)
+    gateway_text = _render_vhost_with_edge_proxy(GATEWAY_VHOST, edge_proxy)
+    assert "#@@EDGE_PROXY_REALIP@@" not in panel_text
+    assert "#@@EDGE_PROXY_REALIP@@" not in gateway_text
+    panel_path = tmp_path / "panel.template.conf"
+    gateway_path = tmp_path / "gateway.template.conf"
+    panel_path.write_text(panel_text)
+    gateway_path.write_text(gateway_text)
+    code, output = _two_vhost_parse(tmp_path, rendered, panel=panel_path, gateway=gateway_path)
+    assert code == 0, output
+
+
+@requires_nginx
+def test_the_edge_proxy_realip_resolves_the_client_before_the_panel_sees_it(tmp_path):
+    """Drive the rendered realip block through a real nginx and read what the panel sees.
+
+    The edge is 127.0.0.2 in this test: a request sourced from it with a client in
+    X-Forwarded-For must reach the panel with X-Real-IP set to that client (the real
+    address). A request from any other source carrying the same forged header must reach
+    the panel with its own peer address instead - the header is trusted only from the
+    configured edge.
+    """
+    import http.server
+    import json
+    import socket
+    import threading
+    import time
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(
+                {
+                    "x_real_ip": self.headers.get("X-Real-IP"),
+                    "xff": self.headers.get("X-Forwarded-For"),
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    upstream_port = probe.getsockname()[1]
+    probe.close()
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    nginx_port = probe.getsockname()[1]
+    probe.close()
+
+    server = http.server.HTTPServer(("127.0.0.1", upstream_port), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    prefix = tmp_path / "realip"
+    (prefix / "logs").mkdir(parents=True)
+    (prefix / "routes.conf").write_text("")
+    vhost = _render_vhost_with_edge_proxy(PANEL_VHOST, "127.0.0.2")
+    vhost = vhost.replace("listen 80 default_server;", f"listen 127.0.0.1:{nginx_port};")
+    vhost = vhost.replace("listen [::]:80 default_server;", "")
+    vhost = vhost.replace(
+        "include /etc/nginx/tunnelgate/routes.conf;", f"include {prefix}/routes.conf;"
+    )
+    vhost = vhost.replace(
+        "proxy_pass http://127.0.0.1:8080;", f"proxy_pass http://127.0.0.1:{upstream_port};"
+    )
+    vhost = vhost.replace("/var/log/nginx/", f"{prefix}/logs/")
+    (prefix / "vhost.conf").write_text(vhost)
+    conf = (
+        f"pid {prefix}/nginx.pid;\n"
+        f"error_log {prefix}/logs/error.log;\n"
+        "events {}\n"
+        f"http {{ access_log {prefix}/logs/access.log; "
+        "map $http_upgrade $connection_upgrade { default upgrade; '' close; } "
+        "map $http_x_forwarded_proto $tg_forwarded_proto { default $http_x_forwarded_proto; '' $scheme; } "
+        f"include {prefix}/vhost.conf; }}"
+    )
+    (prefix / "nginx.conf").write_text(conf)
+    started = subprocess.run(
+        [NGINX, "-c", str(prefix / "nginx.conf"), "-p", str(prefix)], capture_output=True, text=True
+    )
+    try:
+        assert started.returncode == 0, started.stdout + started.stderr
+        for _ in range(50):
+            try:
+                httpx.get(f"http://127.0.0.1:{nginx_port}/login", timeout=2)
+                break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("nginx did not start")
+
+        def _fetch(source: str, xff: str) -> dict:
+            proc = subprocess.run(
+                [
+                    "curl",
+                    "-s",
+                    "--interface",
+                    source,
+                    "-H",
+                    f"X-Forwarded-For: {xff}",
+                    f"http://127.0.0.1:{nginx_port}/login",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            )
+            return json.loads(proc.stdout)
+
+        trusted = _fetch("127.0.0.2", "203.0.113.5")
+        assert trusted["x_real_ip"] == "203.0.113.5", trusted
+        untrusted = _fetch("127.0.0.1", "203.0.113.5")
+        assert untrusted["x_real_ip"] == "127.0.0.1", untrusted
+    finally:
+        subprocess.run(
+            [NGINX, "-s", "stop", "-c", str(prefix / "nginx.conf"), "-p", str(prefix)],
+            capture_output=True,
+        )
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_gateway_vhost_template_keeps_the_include_inside_its_server_block():

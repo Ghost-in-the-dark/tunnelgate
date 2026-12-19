@@ -297,8 +297,8 @@ valid label (1-40 chars of `a-z0-9-`).
 
 ### `GET /api/v1/routers`
 
-Query: `status` (`pending|awaiting|online|offline|revoked`), `q` (name/slug/hostname/MAC/IP
-substring), `limit`, `offset`.
+Query: `status` (`pending|awaiting|online|offline|revoked`), `q` (name/slug/hostname/MAC/IP/LAN
+IP substring), `limit`, `offset`.
 
 → `200`
 
@@ -327,6 +327,20 @@ nothing listens on. In path mode on the panel's own host (the merged layout) the
 `null` for both while the router has no proxy route yet. Opening `url` in a browser that has
 never been through the hand-off bounces through `/login`; see
 [the launch hand-off](#internal-the-router-launch-hand-off).
+
+The host facts on `RouterOut` include two addresses that are easy to confuse:
+
+| field | value | source |
+|---|---|---|
+| `lan_ip` | nullable string, the router's own LAN address (e.g. `"192.168.50.150"`, `br-lan`) | reported by the router agent in the bootstrap exchange and every heartbeat; purely informational (same trust level as `hostname`/`model`), never used for routing or security decisions |
+| `client_ip` | nullable string, the observed source address of the request | resolved by the panel from the peer and trusted forwarded headers; the real client once nginx realip is configured (see `docs/SECURITY.md` §7) |
+
+```json
+{"id": "9f3c...", "hostname": "OpenWrt", "model": "Xiaomi AX3200",
+ "openwrt_version": "23.05.5", "mac": "aa:bb:cc:dd:ee:ff",
+ "lan_ip": "192.168.50.150", "client_ip": "198.51.100.7",
+ "client_version": "1.2"}
+```
 
 ### `PATCH /api/v1/routers/{id}` *(operator)*
 
@@ -427,7 +441,8 @@ Headers: `X-Bootstrap-Token`. Body (`BootstrapReport`, all optional):
 
 ```json
 {"hostname": "OpenWrt", "model": "Xiaomi AX3200", "openwrt_version": "23.05.5",
- "mac": "aa:bb:cc:dd:ee:ff", "uptime_seconds": 84213, "client_version": "1.1"}
+ "mac": "aa:bb:cc:dd:ee:ff", "lan_ip": "192.168.50.150", "uptime_seconds": 84213,
+ "client_version": "1.2"}
 ```
 
 → `200` `BootstrapExchangeOut`
@@ -490,7 +505,7 @@ addresses could otherwise keep pulling the same token for its whole TTL. Hitting
 ### `POST /api/v1/routers/{id}/heartbeat`
 
 Header: `X-Api-Token`. Body: `HeartbeatIn` (hostname, model, openwrt_version, uptime_seconds,
-mac, tunnel_pid, client_version, console_serial, console_installed, luci_session).
+mac, lan_ip, tunnel_pid, client_version, console_serial, console_installed, luci_session).
 
 `luci_session` is optional and is how a router offers TunnelGate passwordless LuCI access: an
 agent-minted rpcd/ubus session id, 32 lowercase hex characters. The router creates it locally
@@ -507,7 +522,7 @@ id is never echoed in the response.
 ```json
 {"ok": true, "status": "online", "server_time": "...", "tunnel_present": true,
  "desired": {"heartbeat_url": "https://panel.example.com/api/v1/routers/9f3c.../heartbeat",
-             "agent_update": {"version": "1.1",
+             "agent_update": {"version": "1.2",
                               "url": "https://panel.example.com/api/v1/routers/9f3c.../agent-update",
                               "sha256": "<64 hex>"}},
  "console": {"serial": 1, "user": "root",
@@ -543,8 +558,10 @@ or after a rotation of `TUNNELGATE_SECRET_KEY`) is issued one on its next heartb
 same response carries the registration. A heartbeat can refresh metadata and deliver the
 console key; it can **never** mark a router online (that requires an observed tunnel - see
 ARCHITECTURE.md §7). It also records the router's observed source address
-in `client_ip`, which is why the reverse-proxy trust rules in `docs/SECURITY.md` §7 matter for
-the audit trail.
+in `client_ip` - the real client once nginx realip is configured (see `docs/SECURITY.md` §7)
+- and the router-reported LAN address in `lan_ip` (e.g. `192.168.50.150`; untrusted,
+informational only, same trust level as `hostname`). Both fields are searchable through the
+router list's `q` filter.
 
 ---
 
@@ -981,7 +998,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.7.3",
+"version": "1.7.4",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

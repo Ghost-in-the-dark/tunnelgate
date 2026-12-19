@@ -70,6 +70,11 @@ operator. It costs one ordinary DNS record and one extra name on the certificate
 **not** a wildcard. With only one name available, `--allow-shared-origin` accepts routers on the
 panel's origin instead; read [SECURITY.md §6.2](docs/SECURITY.md) before choosing that.
 
+If your proxy sits on another host (NPMplus, nginx-proxy-manager, ...) and appends the client to
+`X-Forwarded-For`, add `--edge-proxy <proxy address>` (repeatable, bare IP or CIDR): nginx then
+resolves the real client with `http_realip_module` before the panel records `client_ip` in the
+audit log and rate limits.
+
 Then add a router in the UI, copy the one-line command it generates, and paste it on the router.
 
 <details>
@@ -82,7 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/s
 
 # upgrade an existing panel (backs up, stages, verifies, rolls back on failure)
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.7.3
+  | sudo sh -s -- --ref v1.7.4
 
 # docker
 docker compose up -d

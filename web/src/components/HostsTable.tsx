@@ -244,8 +244,21 @@ export function HostsTable({
                     <span className="block max-w-[180px] truncate font-mono text-2xs text-muted">
                       {r.hostname ?? <span className="text-faint">—</span>}
                     </span>
+                    {r.lan_ip ? (
+                      <span
+                        className="block font-mono text-3xs text-faint"
+                        title="LAN IP reported by the router"
+                      >
+                        {r.lan_ip}
+                      </span>
+                    ) : null}
                     {r.client_ip ? (
-                      <span className="block font-mono text-3xs text-faint">{r.client_ip}</span>
+                      <span
+                        className="block font-mono text-3xs text-faint"
+                        title="Reported source address (heartbeat)"
+                      >
+                        {r.client_ip}
+                      </span>
                     ) : null}
                   </td>
                 ) : null}

@@ -256,6 +256,7 @@ class RouterOut(BaseModel):
     model: str | None = None
     openwrt_version: str | None = None
     mac: str | None = None
+    lan_ip: str | None = None
     client_ip: str | None = None
     client_version: str | None = None
     # The agent version this panel ships; `agent_update_available` is true while an installed
@@ -309,6 +310,7 @@ class BootstrapReport(BaseModel):
     model: str | None = Field(default=None, max_length=128)
     openwrt_version: str | None = Field(default=None, max_length=64)
     mac: str | None = Field(default=None, max_length=32)
+    lan_ip: str | None = Field(default=None, max_length=64)
     uptime_seconds: int | None = Field(default=None, ge=0)
     client_version: str | None = Field(default=None, max_length=32)
 
@@ -366,6 +368,7 @@ class HeartbeatIn(BaseModel):
     openwrt_version: str | None = None
     uptime_seconds: int | None = None
     mac: str | None = None
+    lan_ip: str | None = None
     tunnel_pid: int | None = None
     client_version: str | None = None
     # Set by the agent once it has rewritten its authorized_keys to the serial the panel

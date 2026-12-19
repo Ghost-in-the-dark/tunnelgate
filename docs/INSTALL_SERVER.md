@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.3/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.7.3
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.4/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.7.4
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -106,6 +106,7 @@ that out loud, so a run that would have prompted fails instead of picking silent
 ```bash
 ... | sudo sh -s -- --host 192.168.1.10 --public-scheme http   # IP / LAN
 ... | sudo sh -s -- --host gate.example.com --proxy-hops 2     # proxy in front of a proxy
+... | sudo sh -s -- --host gate.example.com --edge-proxy 192.0.2.10  # edge proxy in front of this host's nginx
 ... | sudo sh -s -- --host gate.example.com --run-as root      # panel as root, not recommended
 ... | sudo sh -s -- --host gate.example.com --run-as tgpanel     # panel as a custom account
 ... | sudo sh -s -- --host gate.example.com --dry-run          # print, change nothing
@@ -123,6 +124,16 @@ that out loud, so a run that would have prompted fails instead of picking silent
 `--proxy-hops` is how many proxies append `X-Forwarded-For`; set it and
 `TUNNELGATE_TRUSTED_PROXIES` to the addresses the panel actually sees (see
 [Behind a reverse proxy](#behind-a-reverse-proxy-or-load-balancer)).
+
+`--edge-proxy ADDR` is for the layout where **another** proxy (NPMplus,
+nginx-proxy-manager, or any edge that appends the client to `X-Forwarded-For`) sits in
+front of *this host's* nginx. It is repeatable and also takes a comma-separated list; each
+`ADDR` is a bare IP or CIDR network (no scheme, port or hostname). The installer renders
+`set_real_ip_from <ADDR>;`, `real_ip_header X-Forwarded-For;` and `real_ip_recursive on;`
+into the panel vhost (and the gateway vhost in the separate gateway layout), so nginx's
+`http_realip_module` resolves `$remote_addr` to the real client before TunnelGate nginx
+appends it to `X-Forwarded-For`. See
+[Edge proxy in front of this host's nginx](#edge-proxy-in-front-of-this-hosts-nginx).
 
 `--ssh-port` changes the port routers dial (`TUNNELGATE_SSH_PORT`). sshd is configured by a
 `Port` drop-in to keep listening on **22 as well**, so your own SSH session survives; when the
@@ -1142,12 +1153,88 @@ proxies the panel resolves the **LB's** address for every user, which looks like
 case in the table below (one shared rate-limit bucket, one IP in the audit log) even though the
 trust list is correct.
 
+#### Edge proxy in front of this host's nginx
+
+This is the common home-lab and small-office layout: an edge proxy - NPMplus,
+nginx-proxy-manager, or any proxy that terminates TLS and **appends** the client address to
+`X-Forwarded-For` - sits in front of *this host's* nginx, which then proxies to the panel on
+loopback.
+
+```
+client -> edge proxy (192.0.2.10, TLS) -> this host's nginx (127.0.0.1) -> panel
+```
+
+**The problem.** This host's nginx is the panel's only peer and is trusted (loopback), so the
+app trusts its `X-Forwarded-For`. But nginx's own `$remote_addr` is the edge's address, and
+`$proxy_add_x_forwarded_for` appends that to the header. The panel therefore records the edge
+address in `client_ip`, in the audit log and in every rate-limit bucket - all clients look
+like one address.
+
+**The fix.** Tell this host's nginx which peers it may trust for real-IP resolution, by
+passing the edge's address to the installer:
+
+```bash
+... | sudo sh -s -- --host panel.example.com --gateway-host gate.example.com \
+  --edge-proxy 192.0.2.10
+```
+
+`--edge-proxy` is repeatable and accepts a comma-separated list of bare IPs or CIDR networks
+(no scheme, port or hostname). It renders, immediately after `server_name` in the panel vhost
+(`deploy/nginx/tunnelgate-behind-proxy.conf`) and - in the separate gateway layout - the gateway
+vhost (`deploy/nginx/tunnelgate-gateway-behind-proxy.conf`):
+
+```nginx
+set_real_ip_from 192.0.2.10;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+```
+
+`http_realip_module` (built into Debian/Ubuntu nginx) then makes nginx's `$remote_addr` the
+real client **before** TunnelGate's nginx appends it to `X-Forwarded-For` and passes the request
+to uvicorn on `127.0.0.1:8080`. The app's settings do **not** change:
+`TUNNELGATE_TRUSTED_PROXIES` stays `["127.0.0.1", "::1"]` and
+`TUNNELGATE_FORWARDED_ALLOW_HOPS` stays `1`, because nginx itself is still the panel's only
+peer and appends the resolved client address.
+
+Without `--edge-proxy` the marker line in the rendered vhost is a comment explaining that the
+audit log records the edge proxy's address rather than the client's, and how to fix it.
+
+To add it to an **existing** vhost by hand, put the three lines inside the `server { ... }`
+block, immediately after `server_name` on the panel vhost (and the gateway vhost if you have
+one), then run `nginx -t` and reload nginx:
+
+```nginx
+server {
+    listen 80;
+    server_name panel.example.com;
+
+    set_real_ip_from 192.0.2.10;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+    ...
+}
+```
+
+**Requirements and behaviour:**
+
+- The edge must **append** the client address to `X-Forwarded-For`
+  (`$proxy_add_x_forwarded_for` style), not merely forward the incoming header. A proxy that
+  forwards the client's own header would let the client choose the address; see
+  [Check that your proxy appends, not forwards](#check-that-your-proxy-appends-not-forwards).
+- `real_ip_recursive on` walks `X-Forwarded-For` from right to left and stops at the first
+  address that is **not** in a `set_real_ip_from` network - that is the client address nginx
+  then treats as `$remote_addr`. Addresses to the left of it are ignored.
+- The edge must reach this host's nginx directly (or through another trusted hop listed in
+  `set_real_ip_from`); a client reaching this host's nginx from any other address cannot
+  forge the header.
+
 #### Failure modes
 
 | Mistake | Symptom |
 |---|---|
 | **Too narrow** - defaults kept, proxy is not loopback | Every request appears to come from the proxy's address. All operators share **one** rate-limit bucket, so one person fat-fingering a password locks the team out; the audit log names the proxy as the actor for everything, which quietly destroys its evidential value. Nothing looks broken, so this survives for months - only the security telemetry is wrong |
 | **Too wide** - `0.0.0.0/0`, or the client's own network trusted | Any client can set `X-Forwarded-For` to an arbitrary address and get a fresh rate-limit bucket per attempt, defeating login throttling entirely, and can write a false address into the audit log |
+| **client_ip / audit log shows the edge proxy's address** (e.g. `192.0.2.10`, the proxy in front of this host's nginx) | every client resolves to the edge address - one shared rate-limit bucket and a shared audit IP. The edge appended the client to `X-Forwarded-For`, then TunnelGate's nginx appended the edge; the app sees the edge as the last hop. **Fix:** pass `--edge-proxy <edge address>` (re-run quick-install, or add the `set_real_ip_from` / `real_ip_header X-Forwarded-For` / `real_ip_recursive on` lines to the panel and gateway vhosts by hand) so nginx resolves `$remote_addr` from the header before appending |
 | **Proxy forwards the client's `X-Forwarded-For` instead of appending** | The chain length looks right (one entry) so nothing else can detect it: the client chooses its own address. Rotate the header and every request gets a fresh rate-limit bucket - unlimited password guessing - and the audit log records whatever the attacker typed. Only the proxy can fix it (see the note below); the panel cannot tell "the proxy appended this" from "the client sent this" |
 | **Hop count too high** | The panel walks past the proxy's entry into addresses the *client* wrote - the same defect as too-wide, without touching the trust list. The setting moves the answer left, never right. If the chain is shorter than the hop count the panel falls back to the socket peer, so the symptom here is "every request audits as the proxy", not a forged address |
 | **uvicorn list not widened** | The panel still resolves the right client - `app/forwarded.py` reads the raw header itself - so rate limiting and the audit log are correct. What stays wrong is uvicorn's own view: `request.client` and the ASGI scheme remain the proxy's. The panel consumes both: it resolves the client address from the raw header (so that half is fine) and it reads the scheme for the `Secure` cookie flag - but only through `X-Forwarded-Proto` when the peer is trusted, so a narrow uvicorn list does not produce an insecure cookie. Widen both anyway: the two halves of the stack then agree, and the next piece of code that reads `request.client` or the scheme is not silently wrong |
@@ -1266,7 +1353,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.7.3
+  | sudo sh -s -- --ref v1.7.4
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1303,7 +1390,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.7.3
+git fetch --tags && git checkout v1.7.4
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

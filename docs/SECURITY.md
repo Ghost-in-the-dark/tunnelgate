@@ -612,6 +612,41 @@ rate limiting or the audit log. Widen both anyway: leaving one narrow means `req
 the request scheme disagree with the identity the app is using, and nothing warns you when some
 future code reads the wrong one.
 
+#### Two trust layers: nginx realip and the app's loopback list
+
+A deployment where **another** proxy sits in front of this host's nginx (for example NPMplus or
+nginx-proxy-manager; see `docs/INSTALL_SERVER.md` §7, "Edge proxy in front of this host's
+nginx") has two trust boundaries, and they are deliberately separate:
+
+1. **nginx's realip module trusts `X-Forwarded-For` only from the configured edge.**
+   `set_real_ip_from <edge address>` (written by `quick-install.sh --edge-proxy ADDR`, or
+   added by hand to the panel/gateway vhost) tells nginx which peers may rewrite
+   `$remote_addr` from `X-Forwarded-For`. `real_ip_header X-Forwarded-For` and
+   `real_ip_recursive on` then walk the header from right to left, stopping at the first
+   address that is not a trusted edge, and make that address `$remote_addr`. A client cannot
+   forge the header unless it can reach the panel host's nginx directly **from an address in
+   `set_real_ip_from`** - which is why that list must name the edge (or its proxy network),
+   never `0.0.0.0/0`.
+2. **The app trusts forwarded headers only from loopback (its own nginx).**
+   `TUNNELGATE_TRUSTED_PROXIES` stays `["127.0.0.1", "::1"]` and
+   `TUNNELGATE_FORWARDED_ALLOW_HOPS` stays `1`. This host's nginx is the panel's only peer;
+   it appends the address it resolved (the real client) to `X-Forwarded-For`, and the app
+   consumes that one appended hop.
+
+**Do not widen `TUNNELGATE_TRUSTED_PROXIES` to the edge proxy.** The edge never talks to the
+panel; nginx does. Adding the edge to the app's list does not fix the recorded address (the app
+still sees nginx's append of `$remote_addr`, which is the edge until realip is configured) and
+weakens the trust model by telling the app to believe headers from a network it need not trust.
+nginx's realip is the mechanism for the hop in front of nginx; the app's loopback pair is the
+mechanism for the hop in front of uvicorn.
+
+Without realip configured, the address the panel records is the **edge proxy's** address. That
+address is unforgeable (it is a real network peer) but **shared** by every client the edge
+forwards: one rate-limit bucket for the whole fleet, and an audit log that attributes every
+operator action to the same IP. That is a telemetry and throttling defect, not a spoofing hole -
+and it is fixed with `--edge-proxy` / the `set_real_ip_from` block, not by widening
+`TUNNELGATE_TRUSTED_PROXIES`.
+
 Moving the panel behind a proxy on another host, or behind a cloud load balancer, is covered in
 `docs/INSTALL_SERVER.md`, "Behind a reverse proxy or load balancer"; the failure modes of both
 mistakes are listed there. Note the two syntaxes differ:

@@ -149,6 +149,11 @@ export interface Router {
   openwrt_version: string | null
   mac: string | null
   client_ip: string | null
+  /**
+   * Router-reported LAN address (br-lan), distinct from client_ip which is the observed
+   * heartbeat source address.
+   */
+  lan_ip: string | null
   client_version: string | null
   /** Agent version this panel ships. */
   agent_version?: string | null

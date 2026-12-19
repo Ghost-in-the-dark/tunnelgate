@@ -26,6 +26,7 @@ PANEL_BIND=127.0.0.1
 TUNNEL_BIND=127.0.0.1
 PUBLIC_SCHEME=https
 PROXY_HOPS=1
+EDGE_PROXY=""
 SSH_PORT=22
 ADMIN_PASSWORD=""
 INSTALL_DIR=/opt/tunnelgate
@@ -105,6 +106,12 @@ OPTIONS
                            clientspecified in the sshd drop-in AND a firewall rule.
   --public-scheme http   scheme browsers use                       (default https)
   --proxy-hops N         how many proxies append X-Forwarded-For   (default 1)
+  --edge-proxy ADDR      address (or CIDR network) of a proxy IN FRONT of this host's
+                         nginx that appends X-Forwarded-For, e.g. NPMplus; repeatable
+                         or comma-separated. Renders set_real_ip_from, real_ip_header
+                         and real_ip_recursive into the vhost(s) so the panel records
+                         the real client instead of that proxy. Needs nginx built with
+                         http_realip_module (Debian/Ubuntu nginx has it).
   --ssh-port N           port sshd listens on for routers         (default 22)
                          - sshd keeps 22 listed as well, so your own SSH session
                            survives; a non-default port also has to be reachable
@@ -232,6 +239,12 @@ while [ $# -gt 0 ]; do
         --public-scheme=*) PUBLIC_SCHEME=${1#*=}; shift ;;
         --proxy-hops) need_value "$@"; PROXY_HOPS=$2; shift 2 ;;
         --proxy-hops=*) PROXY_HOPS=${1#*=}; shift ;;
+        --edge-proxy) need_value "$@"; EDGE_PROXY="${EDGE_PROXY:+$EDGE_PROXY,}$2"; shift 2 ;;
+        --edge-proxy=*)
+            _edge=${1#*=}
+            [ -n "$_edge" ] || die "--edge-proxy needs a value"
+            EDGE_PROXY="${EDGE_PROXY:+$EDGE_PROXY,}$_edge"
+            shift ;;
         --ssh-port) need_value "$@"; SSH_PORT=$2; shift 2 ;;
         --ssh-port=*) SSH_PORT=${1#*=}; shift ;;
         --admin-password) need_value "$@"; ADMIN_PASSWORD=$2; shift 2 ;;
@@ -363,6 +376,59 @@ check_bind_address() {
 }
 check_bind_address panel-bind "$PANEL_BIND"
 check_bind_address tunnel-bind "$TUNNEL_BIND"
+
+# --edge-proxy is spliced into set_real_ip_from in both vhosts, so each entry must be a
+# bare IPv4/IPv6 address or CIDR network: no host name, scheme, port or path. An nginx
+# directive is not a place to be creative.
+validate_edge_proxy() {
+    case "$1" in
+        ''|,*|*,) die "--edge-proxy has an empty address in the list (got: $1)" ;;
+    esac
+    _ep_rest=$1
+    while [ -n "$_ep_rest" ]; do
+        case "$_ep_rest" in
+            *,*) _ep_one=${_ep_rest%%,*}; _ep_rest=${_ep_rest#*,} ;;
+            *) _ep_one=$_ep_rest; _ep_rest="" ;;
+        esac
+        [ -n "$_ep_one" ] || die "--edge-proxy has an empty address in the list (got: $1)"
+        case "$_ep_one" in
+            *[!0-9A-Fa-f.:/]*)
+                die "--edge-proxy takes an IP address or CIDR network, without a scheme, port or host name (got: $_ep_one)" ;;
+        esac
+        _ep_addr=${_ep_one%%/*}
+        _ep_len=0
+        case "$_ep_one" in
+            */*)
+                _ep_len=${_ep_one#*/}
+                case "$_ep_len" in
+                    ''|*[!0-9]*) die "--edge-proxy prefix length must be a number (got: $_ep_one)" ;;
+                esac
+                ;;
+        esac
+        case "$_ep_addr" in
+            *:*:*)
+                [ "$_ep_len" -le 128 ] || die "--edge-proxy prefix length must be 0-128 (got: $_ep_one)" ;;
+            *:*|*.*)
+                # One colon is host:port; a dotted IPv4 has four octets.
+                case "$_ep_addr" in
+                    *:*:*)
+                        [ "$_ep_len" -le 128 ] || die "--edge-proxy prefix length must be 0-128 (got: $_ep_one)" ;;
+                    *:*) die "--edge-proxy takes an address only; the port has its own meaning (got: $_ep_one)" ;;
+                    *)
+                        _ep_ok=$(printf '%s' "$_ep_addr" | awk -F. 'NF == 4 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 { print "ok" }')
+                        [ "$_ep_ok" = ok ] || die "--edge-proxy $_ep_one is not an IPv4 address or CIDR network"
+                        [ "$_ep_len" -le 32 ] || die "--edge-proxy prefix length must be 0-32 (got: $_ep_one)" ;;
+                esac ;;
+            *)
+                _ep_ok=$(printf '%s' "$_ep_addr" | awk -F. 'NF == 4 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 { print "ok" }')
+                [ "$_ep_ok" = ok ] || die "--edge-proxy $_ep_one is not an IPv4 address or CIDR network"
+                [ "$_ep_len" -le 32 ] || die "--edge-proxy prefix length must be 0-32 (got: $_ep_one)" ;;
+        esac
+    done
+}
+if [ -n "$EDGE_PROXY" ]; then
+    validate_edge_proxy "$EDGE_PROXY"
+fi
 
 # ---------------------------------------------------------------- router layout
 # Which nginx vhost(s) this run installs, and the one security decision in it. Decided
@@ -1003,9 +1069,11 @@ ENVEOF
 TUNNELGATE_TRUSTED_PROXIES='["127.0.0.1", "::1"]'
 # How many proxies append X-Forwarded-For. This host's nginx is one of them and
 # always appends. With 1 the address in the audit log and the login rate-limit
-# bucket is YOUR PROXY's, which is unforgeable. Set 2 only once your edge appends
-# the client address AND :$HTTP_PORT is reachable from that edge alone; otherwise
-# a client can type any address it likes into the header and the panel believes it.
+# bucket is the last entry nginx appended: the real client when --edge-proxy
+# resolved it, otherwise YOUR PROXY's, which is unforgeable. Set 2 only once your
+# edge appends the client address AND :$HTTP_PORT is reachable from that edge
+# alone; otherwise a client can type any address it likes into the header and the
+# panel believes it.
 TUNNELGATE_FORWARDED_ALLOW_HOPS=$PROXY_HOPS
 
 # --- storage ------------------------------------------------------------
@@ -1288,10 +1356,55 @@ render_routes_include() {
     '
 }
 
+# Rewrites the realip marker in a vhost template, reading the template on stdin.
+#
+# With --edge-proxy the marker becomes set_real_ip_from lines plus real_ip_header and
+# real_ip_recursive: nginx then resolves $remote_addr from X-Forwarded-For, trusting
+# only the configured edge address(es), so the panel records the real client instead
+# of the edge. Without it the marker stays a comment that says exactly what the audit
+# log will record. Like render_routes_include, a missing marker exits 3 so a template
+# edit stops the install instead of shipping an unreviewed vhost.
+render_edge_proxy() {
+    if [ -n "$EDGE_PROXY" ]; then
+        replacement="    # Real client address: the edge proxy appends the client to X-Forwarded-For,
+    # so trust that header only from the addresses below; \$remote_addr is then the
+    # client before this nginx appends it again for the panel."
+        _old_ifs=$IFS
+        IFS=,
+        for _addr in $EDGE_PROXY; do
+            replacement="$replacement
+    set_real_ip_from $_addr;"
+        done
+        IFS=$_old_ifs
+        replacement="$replacement
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;"
+    else
+        replacement="    # No --edge-proxy was given: \$remote_addr stays this host's peer, so the
+    # audit log records your proxy's address, shared by every client. If a proxy
+    # in front of this one appends X-Forwarded-For, re-run with
+    # --edge-proxy <that proxy's address> (or add these lines by hand):
+    #   set_real_ip_from 192.0.2.10;
+    #   real_ip_header X-Forwarded-For;
+    #   real_ip_recursive on;"
+    fi
+    awk -v repl="$replacement" '
+        index($0, "    #@@EDGE_PROXY_REALIP@@") == 1 {
+            count = split(repl, line, "\n")
+            for (i = 1; i <= count; i++) print line[i]
+            replaced = 1
+            next
+        }
+        { print }
+        END { exit replaced ? 0 : 3 }
+    '
+}
+
 say "installing the plain-HTTP vhost on :$HTTP_PORT"
 if [ "$DRY_RUN" -eq 0 ]; then
     # Substitutions: the listen port, the panel upstream, the name the CSP names for
-    # the console WebSocket, then the routes include line (see above).
+    # the console WebSocket, then the routes include line and the realip marker (see
+    # above).
     if ! sed -e "s#listen 80 default_server;#listen $HTTP_PORT default_server;#" \
         -e "s#listen \[::\]:80 default_server;#listen [::]:$HTTP_PORT default_server;#" \
         -e "s#127\.0\.0\.1:8080#$SED_PANEL_DIAL:$PANEL_PORT#g" \
@@ -1303,6 +1416,13 @@ if [ "$DRY_RUN" -eq 0 ]; then
        routes include line this installer rewrites. Refusing to install a panel
        vhost whose router locations were not resolved."
     fi
+    if ! render_edge_proxy <"$VHOST_AVAILABLE" >"$VHOST_AVAILABLE.new"; then
+        rm -f "$VHOST_AVAILABLE" "$VHOST_AVAILABLE.new"
+        die "$REPO/deploy/nginx/tunnelgate-behind-proxy.conf no longer has the
+       edge-proxy marker line this installer rewrites. Refusing to install a
+       vhost whose realip settings were not resolved."
+    fi
+    mv "$VHOST_AVAILABLE.new" "$VHOST_AVAILABLE"
     chmod 0644 "$VHOST_AVAILABLE"
     ln -sf "$VHOST_AVAILABLE" "$VHOST_ENABLED"
     if [ "$ROUTER_LAYOUT" = separate ]; then
@@ -1314,6 +1434,13 @@ if [ "$DRY_RUN" -eq 0 ]; then
             -e "s#server_name gateway\.example\.com;#server_name $SED_ROUTER_HOST;#" \
             -e "s#/etc/nginx/tunnelgate/routes\.conf#$SED_ROUTES#g" \
             "$REPO/deploy/nginx/tunnelgate-gateway-behind-proxy.conf" >"$GATEWAY_VHOST_AVAILABLE"
+        if ! render_edge_proxy <"$GATEWAY_VHOST_AVAILABLE" >"$GATEWAY_VHOST_AVAILABLE.new"; then
+            rm -f "$GATEWAY_VHOST_AVAILABLE" "$GATEWAY_VHOST_AVAILABLE.new"
+            die "$REPO/deploy/nginx/tunnelgate-gateway-behind-proxy.conf no longer has
+           the edge-proxy marker line this installer rewrites. Refusing to install
+           a gateway vhost whose realip settings were not resolved."
+        fi
+        mv "$GATEWAY_VHOST_AVAILABLE.new" "$GATEWAY_VHOST_AVAILABLE"
         chmod 0644 "$GATEWAY_VHOST_AVAILABLE"
         ln -sf "$GATEWAY_VHOST_AVAILABLE" "$GATEWAY_VHOST_ENABLED"
     fi
@@ -1473,6 +1600,17 @@ else
         them to the world publishes every router's LuCI and every console port.
       ss -ltnp | grep -E ':(2[0-9]{4})'     # verify the bind address you asked for"
 fi
+if [ -n "$EDGE_PROXY" ]; then
+    SUMMARY_REALIP="  * The audit log records the real client address: nginx trusts X-Forwarded-For only
+    from $EDGE_PROXY (--edge-proxy) and resolves \$remote_addr before the panel sees it.
+    Keep that list to your edge proxy - anything reaching :$HTTP_PORT from one of those
+    addresses can claim any client address."
+else
+    SUMMARY_REALIP="  * The audit log records the address your proxy reports. With --proxy-hops 1 that is
+    the proxy's own, which is unforgeable but shared by every client. If a proxy in
+    front of this one appends X-Forwarded-For, re-run with --edge-proxy <its address>
+    so the panel records the real client instead."
+fi
 cat <<SUMMARY
 
 TunnelGate is installed on this host.
@@ -1545,8 +1683,7 @@ $SUMMARY_EDGE
 
 SECURITY NOTES
 $SUMMARY_SECURITY
-  * The audit log records the address your proxy reports. With --proxy-hops 1 that is
-    the proxy's own, which is unforgeable but shared by every client.
+$SUMMARY_REALIP
 $SUMMARY_TUNNEL
   * Routers dial ssh at $HOST:$SSH_PORT - the public name, which is right only if that
     port is reachable there. If your proxy forwards just 80/443, or the fleet is LAN-only,

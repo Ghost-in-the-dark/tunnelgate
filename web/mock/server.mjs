@@ -117,6 +117,7 @@ function makeRouter(i, overrides) {
       openwrt_version: null,
       mac: null,
       client_ip: null,
+      lan_ip: null,
       client_version: null,
       uptime_seconds: null,
       key_fingerprint: null,
@@ -152,6 +153,7 @@ const routers = [
     openwrt_version: VERSIONS[0],
     mac: 'a4:2b:8c:11:0d:01',
     client_ip: '10.8.0.11',
+    lan_ip: '192.168.50.150',
     client_version: '1.4.2',
     uptime_seconds: 12 * 86400 + 3611,
     key_fingerprint: 'SHA256:uK3mZ1pQ8xR2vT7yB4nL6cD9fH0jK5sW2aE8gM3qX1o',
@@ -177,6 +179,7 @@ const routers = [
     openwrt_version: VERSIONS[1],
     mac: 'a4:2b:8c:11:0d:02',
     client_ip: '10.8.0.12',
+    lan_ip: '192.168.50.151',
     client_version: '1.4.2',
     uptime_seconds: 3 * 86400 + 120,
     key_fingerprint: 'SHA256:Bx9tR2vY5nM1cD8fH3jK6sW0aE7gM4qX2oP9uK3mZ5b',
@@ -202,6 +205,7 @@ const routers = [
     openwrt_version: VERSIONS[0],
     mac: 'a4:2b:8c:11:0d:03',
     client_ip: '10.8.0.13',
+    lan_ip: '192.168.50.153',
     client_version: '1.3.9',
     uptime_seconds: 0,
     key_fingerprint: 'SHA256:Cc1uS3wZ6oN2dE9gJ4kL7tX1bF8hN5rY3pQ0vL4nA6c',
@@ -243,6 +247,7 @@ const routers = [
     openwrt_version: VERSIONS[2],
     mac: 'a4:2b:8c:11:0d:06',
     client_ip: '10.8.0.16',
+    lan_ip: '192.168.50.156',
     client_version: '1.4.2',
     uptime_seconds: 86400 + 4000,
     key_fingerprint: 'SHA256:Dd2vT4xY7pO3eF0hK5lM8uW2cG9jP6sZ4rR1wM5oB7d',
@@ -590,7 +595,7 @@ async function handleApi(req, res, url) {
     if (status && status !== 'all') items = items.filter((r) => r.status === status)
     if (q) {
       items = items.filter((r) =>
-        [r.name, r.slug, r.group_name, r.hostname, r.client_ip, r.model]
+        [r.name, r.slug, r.group_name, r.hostname, r.lan_ip, r.client_ip, r.model]
           .filter(Boolean)
           .some((field) => String(field).toLowerCase().indexOf(q) !== -1),
       )

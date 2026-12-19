@@ -1191,11 +1191,11 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.2")
+    bundle = _test_bundle("1.3")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.2",
+            "version": "1.3",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": hashlib.sha256(bundle).hexdigest(),
         }
@@ -1204,7 +1204,7 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uci_options(config)["client_version"] == "1.2"
+    assert uci_options(config)["client_version"] == "1.3"
     assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
     assert "tunnel not restarted" in result.stderr
     assert any(c["path"].endswith("/agent-update") for c in panel.calls)
@@ -1217,11 +1217,11 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.2")
+    bundle = _test_bundle("1.3")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.2",
+            "version": "1.3",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": "0" * 64,
         }
@@ -1232,7 +1232,7 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "checksum mismatch" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.1"
+    assert uci_options(config)["client_version"] == "1.2"
 
 
 # ---------------------------------------------------------------------------------------
@@ -2936,6 +2936,58 @@ def test_the_dead_tunnel_pid_is_gone_from_both_scripts() -> None:
             )
 
 
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_heartbeat_reports_the_routers_lan_address(tmp_path: Path) -> None:
+    """lan_ip comes from br-lan, not from the address the panel observes the request from.
+
+    A fake ip(1) answers the way OpenWrt's does for br-lan: the heartbeat body must carry
+    that LAN address, and it is independent of the heartbeat's HTTP source address.
+    """
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    ip = bindir / "ip"
+    ip.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "2: br-lan    inet 192.168.50.150/24 brd 192.168.50.255 scope global br-lan\\       valid_lft forever preferred_lft forever"\n'
+    )
+    ip.chmod(0o755)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    with _LuciPanel() as panel:
+        config = _heartbeat_config(tmp_path, panel.url)
+        env = agent_env(
+            tmp_path,
+            TMPDIR=str(runtime),
+            TG_CONFIG=str(config),
+            TG_LIB_DIR=str(AGENT / "lib"),
+            PATH=f"{bindir}:{os.environ['PATH']}",
+        )
+        env.pop("TG_TLS_VERIFY", None)
+        result = run([DASH, str(HEARTBEAT)], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert panel.calls, "the heartbeat never reached the panel"
+    assert panel.calls[0].get("lan_ip") == "192.168.50.150", panel.calls[0]
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_installer_exchange_reports_the_routers_lan_address(panel, tmp_path: Path) -> None:
+    """The first report carries the LAN address too, so a router has it before its first heartbeat."""
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    ip = bindir / "ip"
+    ip.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "2: br-lan    inet 192.168.50.150/24 brd 192.168.50.255 scope global br-lan\\       valid_lft forever preferred_lft forever"\n'
+    )
+    ip.chmod(0o755)
+    script = stage_installer(tmp_path, panel.url, panel.token)
+    env = agent_env(tmp_path, PATH=f"{bindir}:{os.environ['PATH']}")
+    result = run(["dash", str(script)], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    body = panel.calls[0]["body"]
+    assert body.get("lan_ip") == "192.168.50.150", body
+
+
 def test_the_heartbeat_payload_still_carries_the_fields_the_panel_reads() -> None:
     """Removing a dead field must not remove a live one: the panel parses these by name.
 
@@ -2946,7 +2998,14 @@ def test_the_heartbeat_payload_still_carries_the_fields_the_panel_reads() -> Non
     here would demand a field the heartbeat never had.
     """
     text = HEARTBEAT.read_text()
-    for field in ("hostname", "model", "openwrt_version", "uptime_seconds", "client_version"):
+    for field in (
+        "hostname",
+        "model",
+        "openwrt_version",
+        "uptime_seconds",
+        "lan_ip",
+        "client_version",
+    ):
         assert f'"{field}"' in text, f"heartbeat no longer reports {field}"
 
 

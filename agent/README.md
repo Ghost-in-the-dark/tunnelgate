@@ -301,7 +301,7 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 
 ### Self-update (agent 1.1+)
 
-`agent/install.sh` defines `CLIENT_VERSION` (currently `1.1`); the heartbeat reports it on
+`agent/install.sh` defines `CLIENT_VERSION` (currently `1.2`); the heartbeat reports it on
 every loop. When the panel ships a newer agent it adds `desired.agent_update` (`version`,
 `url`, `sha256`) to the heartbeat response. The heartbeat then downloads a deterministic
 tar.gz from `POST /api/v1/routers/{id}/agent-update` (same API token, JSON body), checks the

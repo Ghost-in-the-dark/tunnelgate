@@ -170,6 +170,7 @@ def test_heartbeat_copies_reported_metadata(api, client, db):
             "model": "GL-MT3000",
             "openwrt_version": "23.05.5",
             "mac": "aa:bb:cc:dd:ee:ff",
+            "lan_ip": "192.168.50.150",
             "uptime_seconds": 4321,
             "client_version": "1.0.0",
         },
@@ -179,6 +180,7 @@ def test_heartbeat_copies_reported_metadata(api, client, db):
     row = db.get(Router, installed["id"])
     assert row.hostname == "openwrt-lab"
     assert row.model == "GL-MT3000"
+    assert row.lan_ip == "192.168.50.150"
     assert row.uptime_seconds == 4321
 
 

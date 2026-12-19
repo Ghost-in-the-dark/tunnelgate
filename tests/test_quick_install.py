@@ -10,6 +10,7 @@ undo.
 from __future__ import annotations
 
 import re
+import shlex
 import stat
 import subprocess
 from pathlib import Path
@@ -58,6 +59,97 @@ render_routes_include < deploy/nginx/tunnelgate-behind-proxy.conf
     return subprocess.run(
         ["sh", "-c", script], capture_output=True, text=True, check=False, cwd=REPO
     )
+
+
+def _render_edge_proxy(template: Path, edge_proxy: str):
+    """Run the installer's own realip rewriter over a shipped vhost template."""
+    text = _text()
+    start = text.index("render_edge_proxy() {")
+    end = text.index("\n}\n", start) + len("\n}\n")
+    function = text[start:end]
+    script = f"""
+set -eu
+{function}
+EDGE_PROXY={shlex.quote(edge_proxy)}
+render_edge_proxy < {shlex.quote(str(template))}
+"""
+    return subprocess.run(
+        ["sh", "-c", script], capture_output=True, text=True, check=False, cwd=REPO
+    )
+
+
+def test_edge_proxy_renders_realip_lines_into_both_vhosts() -> None:
+    """--edge-proxy turns the marker into set_real_ip_from + the recursive XFF walk."""
+    for template in (BEHIND_PROXY_CONF, GATEWAY_CONF):
+        result = _render_edge_proxy(template, "192.0.2.10")
+        assert result.returncode == 0, result.stderr
+        text = result.stdout
+        assert "#@@EDGE_PROXY_REALIP@@" not in text
+        directives = _directives(text)
+        assert "    set_real_ip_from 192.0.2.10;" in directives, template.name
+        assert "    real_ip_header X-Forwarded-For;" in directives, template.name
+        assert "    real_ip_recursive on;" in directives, template.name
+        server = text.index("server {")
+        assert (
+            server
+            < text.index("set_real_ip_from 192.0.2.10;")
+            < text.index("client_max_body_size")
+        )
+        assert "server_name" in text[: text.index("set_real_ip_from 192.0.2.10;")]
+
+
+def test_edge_proxy_accepts_a_list_of_addresses() -> None:
+    result = _render_edge_proxy(BEHIND_PROXY_CONF, "192.0.2.10,10.0.0.0/8")
+    assert result.returncode == 0, result.stderr
+    directives = _directives(result.stdout)
+    assert "    set_real_ip_from 192.0.2.10;" in directives
+    assert "    set_real_ip_from 10.0.0.0/8;" in directives
+    assert directives.count("    real_ip_header X-Forwarded-For;") == 1
+    assert directives.count("    real_ip_recursive on;") == 1
+
+
+def test_without_edge_proxy_the_marker_becomes_a_comment_not_a_directive() -> None:
+    result = _render_edge_proxy(BEHIND_PROXY_CONF, "")
+    assert result.returncode == 0, result.stderr
+    directives = _directives(result.stdout)
+    assert not any("set_real_ip_from" in line for line in directives)
+    assert not any("real_ip_header" in line for line in directives)
+    assert "--edge-proxy" in result.stdout
+    assert "audit log records your proxy's address" in result.stdout
+
+
+def test_edge_proxy_rewriter_refuses_a_template_without_the_marker() -> None:
+    text = _text()
+    start = text.index("render_edge_proxy() {")
+    end = text.index("\n}\n", start) + len("\n}\n")
+    script = "set -eu\n" + text[start:end] + "\nEDGE_PROXY=192.0.2.10\n"
+    result = subprocess.run(
+        ["sh", "-c", script + "printf 'server {}" + chr(10) + "' | render_edge_proxy"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+    )
+    assert result.returncode == 3
+    assert "edge-proxy marker line this installer rewrites" in text
+
+
+def test_quick_install_summary_states_what_the_audit_log_will_record() -> None:
+    base = ["sh", str(QUICK_SH), "--host", "gate.example.com", "--allow-shared-origin", "--dry-run"]
+    without = subprocess.run(base, capture_output=True, text=True, check=False, cwd=REPO)
+    assert without.returncode == 0, without.stderr
+    assert "The audit log records the address your proxy reports" in without.stdout
+    assert "--edge-proxy" in without.stdout
+    with_edge = subprocess.run(
+        [*base, "--edge-proxy", "192.0.2.10"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO,
+    )
+    assert with_edge.returncode == 0, with_edge.stderr
+    assert "The audit log records the real client address" in with_edge.stdout
+    assert "192.0.2.10" in with_edge.stdout
 
 
 def test_quick_install_is_executable_and_parses(tmp_path: Path) -> None:
@@ -398,6 +490,7 @@ def test_quick_install_help_and_argument_errors() -> None:
     assert ok_run.returncode == 0
     assert "--host" in ok_run.stdout
     assert "--dry-run" in ok_run.stdout
+    assert "--edge-proxy" in ok_run.stdout
 
     missing = subprocess.run(
         ["sh", str(QUICK_SH)], capture_output=True, text=True, check=False, cwd=REPO
@@ -412,6 +505,14 @@ def test_quick_install_help_and_argument_errors() -> None:
         ["--host", "gate.example.com", "--public-scheme", "ftp"],
         ["--host", "gate.example.com", "--proxy-hops", "0"],
         ["--host", "gate.example.com", "--port", "8080", "--panel-port", "8080"],
+        ["--host", "gate.example.com", "--edge-proxy", "https://1.2.3.4"],
+        ["--host", "gate.example.com", "--edge-proxy", "1.2.3.4:80"],
+        ["--host", "gate.example.com", "--edge-proxy", "example.com"],
+        ["--host", "gate.example.com", "--edge-proxy", "1.2.3.256"],
+        ["--host", "gate.example.com", "--edge-proxy", "10.0.0.0/33"],
+        ["--host", "gate.example.com", "--edge-proxy", ",1.2.3.4"],
+        ["--host", "gate.example.com", "--edge-proxy", "1.2.3.4,"],
+        ["--host", "gate.example.com", "--edge-proxy="],
     ):
         run = subprocess.run(
             ["sh", str(QUICK_SH), *bad], capture_output=True, text=True, check=False, cwd=REPO

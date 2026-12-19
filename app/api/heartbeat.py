@@ -130,6 +130,8 @@ async def heartbeat(
         value = data.get(field)
         if value:
             setattr(item, field, str(value)[:128])
+    if data.get("lan_ip"):
+        item.lan_ip = str(data["lan_ip"])[:64]
     if data.get("uptime_seconds") is not None:
         item.uptime_seconds = int(data["uptime_seconds"])
     item.last_heartbeat_at = now

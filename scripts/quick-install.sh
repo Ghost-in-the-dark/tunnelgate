@@ -29,7 +29,7 @@ PROXY_HOPS=1
 SSH_PORT=22
 ADMIN_PASSWORD=""
 INSTALL_DIR=/opt/tunnelgate
-DATA_DIR=/var/lib/tunnelgate
+DATA_DIR=""
 ENV_FILE=/etc/tunnelgate.env
 SERVICE=tunnelgate
 DRY_RUN=0
@@ -81,9 +81,10 @@ USAGE
 
 QUESTIONS ASKED ON A TERMINAL (never when output is redirected)
   the public hostname, unless --host is given
-  the account the PANEL SERVICE runs as (--run-as user|root, default user)
+  the account the PANEL SERVICE runs as (--run-as user|root|NAME, default user)
       user = a dedicated "tunnelgate" system account            [recommended]
       root = run the panel as root                              [NOT recommended]
+      NAME = an existing (or to-be-created) unprivileged Linux account
 
 OPTIONS
   --host NAME            public name a browser uses (the PANEL's name)
@@ -91,7 +92,10 @@ OPTIONS
                          record plus one extra name on your certificate (no wildcard)
   --allow-shared-origin  consent to routers sharing the panel's origin (merged layout);
                          only sensible when one public name is all you have
-  --run-as user|root     panel service account (default: ask, then user)
+  --run-as user|root|NAME panel service account (default: ask, then user)
+                         - NAME runs the panel as that unprivileged account; the
+                           tunnel login account stays "tunnelgate" and sshd reads
+                           authorized_keys through NAME via AuthorizedKeysCommand
   --port N               plain-HTTP port your proxy forwards to    (default 80)
   --panel-port N         loopback port the panel listens on        (default 8080)
   --panel-bind ADDR      interface the PANEL listens on            (default 127.0.0.1)
@@ -115,12 +119,13 @@ OPTIONS
   --skip-firewall        do not touch ufw
   --dry-run              print the plan, change nothing
   --install-dir DIR      sources and the virtualenv     (default /opt/tunnelgate)
-  --data-dir DIR         database, keys, authorized_keys (default /var/lib/tunnelgate)
+  --data-dir DIR         database, keys, authorized_keys (default /var/lib/tunnelgate,
+                         or /var/lib/NAME/data with --run-as NAME)
   --env-file FILE        environment file for systemd    (default /etc/tunnelgate.env)
   --service-name NAME    systemd unit and nginx site name (default tunnelgate)
 
 The tunnel account the ROUTERS log in as is always the unprivileged "tunnelgate"
-account, in both --run-as modes: it is created passwordless, shell-less and allowed
+account, in every --run-as mode: it is created passwordless, shell-less and allowed
 only to open reverse listeners.
 
 FIREWALL: exactly one port is opened, the plain-HTTP one, and only if ufw exists. The
@@ -157,6 +162,30 @@ need_value() {
 # vhost, so every substituted value goes through this first.
 sed_repl() {
     printf '%s' "$1" | sed -e 's/[&#\\]/\\&/g'
+}
+
+# A service account name is spliced into systemd's User=/Group=, a chown, an install -o,
+# the sshd AuthorizedKeysCommandUser line and the data directory path. None of them may
+# be root, a path or a shell metacharacter.
+check_run_as_name() {
+    case "$1" in
+        ''|*[!a-zA-Z0-9_-]*)
+            die "--run-as must be user, root or a plain account name (got: $1)" ;;
+        root|0|sudo|systemd|nginx|ssh|sshd|dbus|daemon|bin|sys|adm|www-data|nobody)
+            die "--run-as $1 is not a usable panel service account" ;;
+    esac
+}
+
+# The account sshd should read authorized_keys as. With the default/user mode that is
+# the tunnel login account itself (the shipped drop-in, unchanged). With a custom
+# account (--run-as NAME) the panel owns the key file and sshd is told to read it
+# through NAME, because a 0700 directory owned by NAME is unreachable for tunnelgate.
+authorized_keys_reader() {
+    if [ "$RUN_AS" = custom ] && [ "$RUN_USER" != tunnelgate ]; then
+        printf '%s' "$RUN_USER"
+    else
+        printf 'tunnelgate'
+    fi
 }
 
 # Questions are asked on /dev/tty, never on stdin. "curl ... | sh" means stdin is the
@@ -239,25 +268,36 @@ case "$RUN_AS" in
             printf '\nWhich account should the PANEL SERVICE run as?\n' >/dev/tty
             printf '  1) a dedicated "tunnelgate" system account   [recommended]\n' >/dev/tty
             printf '  2) root                                      [NOT recommended]\n' >/dev/tty
+            printf '  3) a custom account name (type it)           [unprivileged]\n' >/dev/tty
             RUN_AS=$(ask 'Choice [1]:' '1')
             case "$RUN_AS" in
-                1|user|USER|'') RUN_AS=user ;;
+                1|user|USER|''|tunnelgate) RUN_AS=user ;;
                 2|root|ROOT) RUN_AS=root ;;
-                *) die "--run-as must be user or root (got: $RUN_AS)" ;;
+                *) check_run_as_name "$RUN_AS"; RUN_AS_NAME=$RUN_AS; RUN_AS=custom ;;
             esac
         else
             RUN_AS=user
         fi
         ;;
-    user|USER) RUN_AS=user ;;
+    user|USER|tunnelgate) RUN_AS=user ;;
     root|ROOT) RUN_AS=root ;;
-    *) die "--run-as must be user or root" ;;
+    *) check_run_as_name "$RUN_AS"; RUN_AS_NAME=$RUN_AS; RUN_AS=custom ;;
 esac
 RUN_USER=tunnelgate
 RUN_GROUP=tunnelgate
 if [ "$RUN_AS" = root ]; then
     RUN_USER=root
     RUN_GROUP=root
+elif [ "$RUN_AS" = custom ]; then
+    RUN_USER=$RUN_AS_NAME
+    RUN_GROUP=$RUN_AS_NAME
+fi
+if [ -z "$DATA_DIR" ]; then
+    if [ "$RUN_AS" = custom ]; then
+        DATA_DIR=/var/lib/$RUN_USER/data
+    else
+        DATA_DIR=/var/lib/tunnelgate
+    fi
 fi
 
 # ---------------------------------------------------------------- validation
@@ -458,6 +498,11 @@ if [ "$RUN_AS" = root ]; then
     warn "  later switch to the dedicated account needs a chown -R of $DATA_DIR."
     warn "  The account the ROUTERS log in as stays the unprivileged 'tunnelgate'"
     warn "  account either way, so this does not widen what a router key can do."
+elif [ "$RUN_AS" = custom ]; then
+    warn "the panel service will run as the custom account '$RUN_USER':"
+    warn "  it is created if missing (passwordless, shell-less) and owns $DATA_DIR;"
+    warn "  the account the ROUTERS log in as stays the unprivileged 'tunnelgate'"
+    warn "  account, and sshd reads authorized_keys through '$RUN_USER'."
 fi
 
 # Derived once, so nothing can drift half-way through the run.
@@ -537,6 +582,7 @@ SED_SERVICE=$(sed_repl "$SERVICE")
 SED_RUN_USER=$(sed_repl "$RUN_USER")
 SED_RUN_GROUP=$(sed_repl "$RUN_GROUP")
 SED_PANEL_DIAL=$(sed_repl "$PANEL_DIAL")
+KEY_READER=$(authorized_keys_reader)
 
 say "installing TunnelGate ($SERVICE)"
 printf '     public name   %s\n' "$PUBLIC_URL"
@@ -546,8 +592,12 @@ if [ "$ROUTER_LAYOUT" = separate ]; then
 else
     printf '     routers       %s/<slug>/   (path mode, MERGED layout: the panel\047s origin)\n' "$ROUTER_PUBLIC_URL"
 fi
-printf '     service user  %s%s\n' "$RUN_USER" "$( [ "$RUN_AS" = root ] && printf '   (NOT recommended)' || printf '   (dedicated account)')"
+printf '     service user  %s%s\n' "$RUN_USER" "$( [ "$RUN_AS" = root ] && printf '   (NOT recommended)' || [ "$RUN_AS" = custom ] && printf '   (custom unprivileged account)' || printf '   (dedicated account)')"
 printf '     ssh account   tunnelgate  (routers log in here; always unprivileged)\n'
+if [ "$RUN_AS" = custom ]; then
+    printf '     key reader    %s  (sshd reads authorized_keys through it; tunnelgate cannot\n' "$KEY_READER"
+    printf '                                     traverse %s)\n' "$DATA_DIR"
+fi
 printf '     sources       %s\n' "$INSTALL_DIR"
 printf '     data          %s\n' "$DATA_DIR"
 printf '     environment   %s\n' "$ENV_FILE"
@@ -664,7 +714,7 @@ say "creating the tunnel user"
 if id tunnelgate >/dev/null 2>&1; then
     ok "user tunnelgate already exists"
 else
-    run useradd --system --create-home --home-dir "$DATA_DIR" \
+    run useradd --system --create-home --home-dir /var/lib/tunnelgate \
         --shell /usr/sbin/nologin --comment "TunnelGate reverse tunnels" tunnelgate
     ok "user tunnelgate created"
 fi
@@ -679,25 +729,47 @@ fi
 # network, and the drop-in in deploy/sshd gives it exactly one power (open a reverse
 # listener). --run-as root does not change that.
 #
-# Which is why the SSH material is owned by THAT account and not by $RUN_USER. sshd does
-# not read authorized_keys as root: it switches to the target account first and then opens
-# the file, so both the .ssh directory and the file itself must be traversable/readable as
-# tunnelgate. A root-owned 0700 .ssh makes sshd log only "Could not open user 'tunnelgate'
-# authorized keys: Permission denied" and every router gets "Permission denied (publickey)"
-# - a fleet-wide outage that looks like broken keys. Root can still write in here whatever
-# the directory says, so a panel running as root keeps working.
+# sshd does not read authorized_keys as root: it switches to an account first and then opens
+# the file. With the shipped drop-in that account is the tunnel login account (tunnelgate),
+# so both .ssh and the file must be traversable/readable as tunnelgate and `.ssh` stays owned
+# by it in user/root modes. With `--run-as NAME` the panel's own 0700 data directory is not
+# reachable by tunnelgate, so the key file and its `.ssh` belong to NAME and the drop-in
+# gets AuthorizedKeysFile none + AuthorizedKeysCommand /bin/cat <path> +
+# AuthorizedKeysCommandUser NAME. Either way the panel rewrites the owner to match.
 #
+if [ "$RUN_AS" = custom ]; then
+    if id "$RUN_USER" >/dev/null 2>&1; then
+        ok "user $RUN_USER already exists"
+    else
+        run useradd --system --create-home --home-dir "/var/lib/$RUN_USER" \
+            --shell /usr/sbin/nologin --comment "TunnelGate panel" "$RUN_USER"
+        ok "user $RUN_USER created"
+    fi
+    if [ "$DRY_RUN" -eq 0 ]; then
+        usermod -p '*' "$RUN_USER" 2>/dev/null || true
+    fi
+fi
 # The DATA DIR itself follows the panel's account (that is where the database lives).
 run install -d -m 0755 -o "$RUN_USER" -g "$RUN_GROUP" "$DATA_DIR"
-run install -d -m 0700 -o tunnelgate -g tunnelgate "$DATA_DIR/.ssh"
-if [ ! -f "$AUTHORIZED_KEYS" ]; then
-    run install -m 0600 -o tunnelgate -g tunnelgate /dev/null "$AUTHORIZED_KEYS"
+if [ "$RUN_AS" != custom ]; then
+    run install -d -m 0700 -o tunnelgate -g tunnelgate "$DATA_DIR/.ssh"
+    if [ ! -f "$AUTHORIZED_KEYS" ]; then
+        run install -m 0600 -o tunnelgate -g tunnelgate /dev/null "$AUTHORIZED_KEYS"
+    else
+        # An earlier run (or a hand-made file) may already have the wrong owner: fix it.
+        run chown tunnelgate:tunnelgate "$AUTHORIZED_KEYS"
+        run chmod 0600 "$AUTHORIZED_KEYS"
+    fi
 else
-    # An earlier run (or a hand-made file) may already have the wrong owner: fix it.
-    run chown tunnelgate:tunnelgate "$AUTHORIZED_KEYS"
-    run chmod 0600 "$AUTHORIZED_KEYS"
+    run install -d -m 0700 -o "$KEY_READER" -g "$KEY_READER" "$DATA_DIR/.ssh"
+    if [ ! -f "$AUTHORIZED_KEYS" ]; then
+        run install -m 0600 -o "$KEY_READER" -g "$KEY_READER" /dev/null "$AUTHORIZED_KEYS"
+    else
+        run chown "$KEY_READER:$KEY_READER" "$AUTHORIZED_KEYS"
+        run chmod 0600 "$AUTHORIZED_KEYS"
+    fi
 fi
-ok "authorized_keys at $AUTHORIZED_KEYS (readable by sshd as tunnelgate)"
+ok "authorized_keys at $AUTHORIZED_KEYS (readable by sshd as $KEY_READER)"
 
 # ---------------------------------------------------------------- 4. sshd
 say "installing the sshd drop-in"
@@ -714,6 +786,25 @@ fi
 run install -d -m 0755 /etc/ssh/sshd_config.d
 if [ "$DRY_RUN" -eq 0 ]; then
     install -m 0644 "$REPO/deploy/sshd/tunnelgate.conf" /etc/ssh/sshd_config.d/tunnelgate.conf
+    # The shipped drop-in opens authorized_keys as the tunnel login account itself.
+    # When the panel runs as a custom account (--run-as NAME) its 0700 data directory is
+    # unreachable for tunnelgate, so sshd is told to read the key file through the helper
+    # account instead. This lives in its own drop-in: sshd merges every Match block for
+    # the same user, and deploy/sshd/tunnelgate.conf stays byte-identical to docs.
+    if [ "$RUN_AS" = custom ] && [ "$KEY_READER" != tunnelgate ]; then
+        cat >/etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf <<EOF
+# Written by scripts/quick-install.sh for --run-as $RUN_USER.
+# sshd reads authorized_keys through the panel account's own helper: the panel's
+# $DATA_DIR is 0700 $KEY_READER, which the tunnel login account cannot traverse.
+Match User tunnelgate
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand /bin/cat "$AUTHORIZED_KEYS"
+    AuthorizedKeysCommandUser $KEY_READER
+EOF
+        chmod 0644 /etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf
+    else
+        rm -f /etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf
+    fi
     # sshd's own Port directive REPLACES the default 22, so a single 'Port $SSH_PORT'
     # would silently drop 22 - and with it the operator's own SSH session. Write both
     # explicit Port lines in their own drop-in so the tunnel account's Match block in

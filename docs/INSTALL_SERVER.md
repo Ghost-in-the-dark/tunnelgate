@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.2/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.7.2
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.3/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.7.3
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -64,8 +64,19 @@ public hostname unless `--host` supplied it.)
 Which account should the PANEL SERVICE run as?
   1) a dedicated "tunnelgate" system account   [recommended]
   2) root                                      [NOT recommended]
+  3) a custom account name (type it, or pass --run-as NAME)
 Choice [1]:
 ```
+
+`--run-as NAME` runs the panel as a different unprivileged account (for example
+`--run-as tgpanel`), creating it passwordless and shell-less if missing and putting its data
+under `/var/lib/NAME/data`. The account the **routers** log in as stays `tunnelgate` in every
+mode: because the panel's own data directory is `0700 NAME`, sshd can no longer read the key
+file as `tunnelgate`, so the installer writes a second drop-in,
+`/etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf`, which adds `AuthorizedKeysFile none`,
+`AuthorizedKeysCommand /bin/cat <authorized_keys>` and `AuthorizedKeysCommandUser NAME` to the
+same `Match User tunnelgate` block. sshd then reads the file as `NAME`; the panel and `doctor`
+follow that helper account automatically (see §3).
 
 Running the panel as `root` is supported because some operators want it, and it is not
 recommended: the panel holds every router's key and your operator database, and the shipped
@@ -96,6 +107,7 @@ that out loud, so a run that would have prompted fails instead of picking silent
 ... | sudo sh -s -- --host 192.168.1.10 --public-scheme http   # IP / LAN
 ... | sudo sh -s -- --host gate.example.com --proxy-hops 2     # proxy in front of a proxy
 ... | sudo sh -s -- --host gate.example.com --run-as root      # panel as root, not recommended
+... | sudo sh -s -- --host gate.example.com --run-as tgpanel     # panel as a custom account
 ... | sudo sh -s -- --host gate.example.com --dry-run          # print, change nothing
 
 # recommended: routers on their own name (one DNS record, one extra certificate name)
@@ -147,7 +159,7 @@ every flag.
 |---|---|
 | the tunnel account's password field starts as `!` | `ssh` refuses the router key with "account is locked", indistinguishable from a bad key |
 | `authorized_keys` under `/tmp` or another world-writable dir | sshd refuses it outright ("bad ownership or modes") even with `StrictModes no` |
-| `authorized_keys` (or `.ssh`) owned by `root` because the panel runs as root | sshd opens the file AS `tunnelgate`, so a root-only file gives "Could not open user ... authorized keys: Permission denied" and every router gets "Permission denied (publickey)" - the installer leaves `.ssh` and the file with the tunnel account in both `--run-as` modes, and the panel preserves that owner when it rewrites |
+| `authorized_keys` (or `.ssh`) unreadable by the account sshd reads it as | with the default and `--run-as root` modes sshd opens the file AS `tunnelgate`; with `--run-as NAME` it opens it AS `NAME` through the helper drop-in. A file or `.ssh` that account cannot reach gives "Could not open user ... authorized keys: Permission denied" and every router gets "Permission denied (publickey)" - the installer leaves `.ssh` and the file with that reader account, and the panel preserves that owner when it rewrites |
 | an empty router fleet renders a `routes.conf` that references `$tg_router` | `nginx -t` fails with `unknown "tg_router" variable` and nothing reloads |
 | `TUNNELGATE_TRUSTED_PROXIES=[...]` unquoted in the env file | systemd strips the inner quotes, pydantic-settings fails to parse it, the panel never starts |
 | `TUNNELGATE_PROXY_RELOAD_COMMAND` set | the unit runs `NoNewPrivileges=yes`, so the panel cannot reload nginx; the shipped `.path`/`.service` pair does it as root instead |
@@ -499,12 +511,16 @@ Measured on OpenSSH 10.0p2:
 
 So if you install with `--run-as root` (the panel as root), the data directory is root-owned as
 you asked, but `.ssh` and `authorized_keys` stay `tunnelgate`-owned: that is what sshd reads.
+If you install with `--run-as NAME` (the panel as a custom unprivileged account), the data
+directory, `.ssh` and `authorized_keys` belong to `NAME`, and sshd reads the key file through
+the helper drop-in as `NAME` (see §4): `tunnelgate` can no longer traverse `/var/lib/NAME/data`.
 The panel writes the file atomically and chooses the owner from what sshd needs, not from who is
-writing: a file the SSH account can read keeps its owner, and anything it cannot read - including
-a root-owned `0600` file left behind by an older release - is handed to the SSH account on the
+writing: a file the reader account can read keeps its owner, and anything it cannot read - including
+a root-owned `0600` file left behind by an older release - is handed to that account on the
 next key change. The same rule covers the `.ssh` directory, because a root-owned `0700` directory
-blocks the traversal before the file's mode ever matters. `app.cli doctor` checks readability as
-the SSH account and names this fix if it is wrong.
+blocks the traversal before the file's mode ever matters. `app.cli doctor` reads the reader
+account from the installed drop-ins (`AuthorizedKeysCommandUser`, else `TUNNELGATE_SSH_USER`),
+checks readability as that account, and names this fix if it is wrong.
 
 If you suspect this, repair it by hand; the next rewrite will then keep the corrected owner:
 
@@ -513,6 +529,8 @@ chown -R tunnelgate:tunnelgate /var/lib/tunnelgate/.ssh
 chmod 0700 /var/lib/tunnelgate/.ssh
 chmod 0600 /var/lib/tunnelgate/.ssh/authorized_keys
 ```
+
+With `--run-as NAME`, use `NAME:NAME` and the data directory from `TUNNELGATE_DATA_DIR` instead.
 
 The panel writes `authorized_keys` for this user. Point TunnelGate at it:
 
@@ -559,6 +577,20 @@ Match User tunnelgate
     ClientAliveInterval 30
     ClientAliveCountMax 3
 ```
+
+With `--run-as NAME` the installers add `/etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf`
+next to it, with the same `Match User tunnelgate` header and:
+
+```
+Match User tunnelgate
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand /bin/cat /var/lib/NAME/data/.ssh/authorized_keys
+    AuthorizedKeysCommandUser NAME
+```
+
+sshd merges both `Match` blocks for the same user; the `AuthorizedKeysCommand` replaces the
+file lookup, so the key file only has to be readable by `NAME`. The shipped
+`deploy/sshd/tunnelgate.conf` is not edited and stays byte-identical to the block above.
 
 `AllowTcpForwarding remote` is what lets `ssh -R` work while `-L` stays impossible.
 `GatewayPorts no` keeps every listener on loopback even if a key asked otherwise: sshd
@@ -1234,7 +1266,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.7.2
+  | sudo sh -s -- --ref v1.7.3
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1271,7 +1303,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.7.2
+git fetch --tags && git checkout v1.7.3
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

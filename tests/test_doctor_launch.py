@@ -128,6 +128,27 @@ def test_doctor_does_not_treat_a_missing_file_as_a_failure(tmp_path, settings):
     assert _statuses(report)["authorized_keys"] == WARN
 
 
+def test_doctor_judges_readability_as_the_authorized_keys_reader(tmp_path, settings):
+    """With --run-as NAME sshd reads the file as NAME, so that account is what must reach it."""
+    zone = tmp_path / "data"
+    zone.mkdir(exist_ok=True)
+    zone.chmod(0o700)
+    keys = zone / "authorized_keys"
+    keys.write_text("ssh-ed25519 AAAA test\n")
+    keys.chmod(0o600)
+    os.chown(keys, os.getuid(), os.getgid())
+    reader = pwd_account("tgpanel", 23456, 23456)
+    s = settings.model_copy(update={"authorized_keys_path": keys})
+
+    with mock.patch("pwd.getpwnam", return_value=reader):
+        report = Report()
+        _check_authorized_keys_readable(s, report, s.ssh_user, reader_user=reader.pw_name)
+    check = next(c for c in report.checks if c.name == "authorized_keys")
+    assert check.status == FAIL
+    assert "as tgpanel" in check.detail
+    assert f"chown {reader.pw_name}:{reader.pw_name}" in check.fix
+
+
 def _statuses(report: Report) -> dict[str, str]:
     return {check.name: check.status for check in report.checks}
 

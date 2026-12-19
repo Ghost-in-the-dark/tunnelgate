@@ -699,11 +699,16 @@ def _check_ssh(settings: Settings, report: Report) -> None:
             f"{ssh_user} does not exist on this host",
             f"useradd --system --home {settings.data_dir} --shell /usr/sbin/nologin {ssh_user}",
         )
-    _check_authorized_keys_readable(settings, report, ssh_user)
+    from .services.keys import authorized_keys_reader
+
+    reader = authorized_keys_reader(settings)
+    _check_authorized_keys_readable(settings, report, ssh_user, reader_user=reader)
 
 
-def _check_authorized_keys_readable(settings: Settings, report: Report, ssh_user: str) -> None:
-    """Can the SSH account actually read authorized_keys? sshd reads it AS that account.
+def _check_authorized_keys_readable(
+    settings: Settings, report: Report, ssh_user: str, *, reader_user: str | None = None
+) -> None:
+    """Can the SSH account (or the drop-in's helper account) actually read authorized_keys?
 
     sshd switches to the target user before opening the file, so a key file that exists and
     looks correct but is root-owned at 0600 - exactly what a panel running as root writes -
@@ -711,6 +716,7 @@ def _check_authorized_keys_readable(settings: Settings, report: Report, ssh_user
     "Could not open user '...' authorized keys: Permission denied". Nothing else in this
     report would notice, so it is checked here by asking the kernel, not by parsing configs.
     """
+    reader = reader_user or ssh_user
     path = Path(settings.authorized_keys_path)
     if not path.parent.exists():
         report.warn(
@@ -722,7 +728,7 @@ def _check_authorized_keys_readable(settings: Settings, report: Report, ssh_user
     try:
         import pwd
 
-        owner = pwd.getpwnam(ssh_user)
+        owner = pwd.getpwnam(reader)
     except (ImportError, KeyError):
         return  # the missing-user warning above already covers this
     unreadable = [
@@ -732,7 +738,7 @@ def _check_authorized_keys_readable(settings: Settings, report: Report, ssh_user
     ]
     if not unreadable:
         if path.exists():
-            report.ok("authorized_keys", f"{path} is readable as {ssh_user}")
+            report.ok("authorized_keys", f"{path} is readable as {reader}")
         else:
             report.warn(
                 "authorized_keys",
@@ -742,9 +748,9 @@ def _check_authorized_keys_readable(settings: Settings, report: Report, ssh_user
         return
     report.fail(
         "authorized_keys",
-        f"sshd cannot read {', '.join(unreadable)} as {ssh_user}",
-        f"chown {ssh_user}:{ssh_user} {path.parent} {path} 2>/dev/null; "
-        f"chmod 0700 {path.parent}; chmod 0600 {path} - sshd opens this file AS {ssh_user}, "
+        f"sshd cannot read {', '.join(unreadable)} as {reader}",
+        f"chown {reader}:{reader} {path.parent} {path} 2>/dev/null; "
+        f"chmod 0700 {path.parent}; chmod 0600 {path} - sshd opens this file AS {reader}, "
         "so a root-owned copy locks out every router with 'Permission denied (publickey)'",
     )
 

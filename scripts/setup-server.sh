@@ -8,7 +8,20 @@
 #   sudo ./scripts/setup-server.sh --host panel.example.com --email you@example.com
 #   sudo ./scripts/setup-server.sh --host panel.example.com --email you@example.com --skip-cert
 #   sudo ./scripts/setup-server.sh --host panel.example.com --email you@example.com --ssh-port 9445
+#   sudo ./scripts/setup-server.sh --host panel.example.com --email you@example.com --run-as tgpanel
 #   sudo ./scripts/setup-server.sh --help
+#
+# OPTIONS:
+#   --host NAME       public hostname (required)
+#   --email ADDR      contact for the DNS-01 certificate hook (optional)
+#   --ssh-port N      extra sshd port for routers; 22 stays listed (default 22)
+#   --run-as NAME     panel service account (default tunnelgate; NAME = custom
+#                     unprivileged account; the SSH login account stays tunnelgate,
+#                     and sshd reads authorized_keys through NAME)
+#   --data-dir DIR    data directory (default /var/lib/tunnelgate, or
+#                     /var/lib/NAME/data with --run-as NAME)
+#   --skip-cert       skip certificate issuance
+#   -h, --help        this text
 #
 # What it does, in order:
 #   1. installs the apt packages the panel and nginx need
@@ -36,9 +49,14 @@ HOST=""
 EMAIL=""
 SKIP_CERT=0
 SSH_PORT=22
+RUN_AS=tunnelgate
+RUN_USER=tunnelgate
+RUN_GROUP=tunnelgate
+DATA_DIR=""
+DATA_DIR_GIVEN=0
 
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -47,6 +65,8 @@ while [ $# -gt 0 ]; do
         --host) HOST=${2:?--host needs a value}; shift 2 ;;
         --email) EMAIL=${2:?--email needs a value}; shift 2 ;;
         --ssh-port) SSH_PORT=${2:?--ssh-port needs a value}; shift 2 ;;
+        --run-as) RUN_AS=${2:?--run-as needs a value}; shift 2 ;;
+        --data-dir) DATA_DIR=${2:?--data-dir needs a value}; DATA_DIR_GIVEN=1; shift 2 ;;
         --skip-cert) SKIP_CERT=1; shift ;;
         -h|--help) usage 0 ;;
         *) echo "unknown argument: $1" >&2; usage 2 ;;
@@ -68,6 +88,29 @@ if [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
     echo "--ssh-port must be between 1 and 65535" >&2
     exit 2
 fi
+if [ "$RUN_AS" != tunnelgate ] && [ "$RUN_AS" != user ]; then
+    case "$RUN_AS" in
+        ''|*[!a-zA-Z0-9_-]*)
+            echo "--run-as must be tunnelgate or a plain account name, e.g. --run-as tgpanel" >&2
+            exit 2 ;;
+        root|0|sudo|systemd|nginx|ssh|sshd|dbus|daemon|bin|sys|adm|www-data|nobody)
+            echo "--run-as $RUN_AS is not a usable panel service account" >&2
+            exit 2 ;;
+    esac
+    RUN_USER=$RUN_AS
+    RUN_GROUP=$RUN_AS
+    if [ "$DATA_DIR_GIVEN" -eq 0 ]; then
+        DATA_DIR=/var/lib/$RUN_USER/data
+    fi
+fi
+[ -n "$DATA_DIR" ] || DATA_DIR=/var/lib/tunnelgate
+# A custom account with the default data directory lands in /tmp when HOME is missing;
+# both installers put the database under /var/lib so PrivateTmp=yes cannot hide it.
+case "$DATA_DIR" in
+    /tmp/*|/var/tmp/*)
+        echo "--data-dir under $DATA_DIR cannot be used: the shipped unit sets PrivateTmp=yes" >&2
+        exit 2 ;;
+esac
 
 # The shipped systemd unit hardcodes WorkingDirectory=/opt/tunnelgate. Installing from
 # anywhere else would start the service in the wrong directory, so say so up front.
@@ -81,7 +124,6 @@ ok()  { printf '\033[1;32m  ok\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m  !\033[0m %s\n' "$*"; }
 
 ENV_FILE=/etc/tunnelgate.env
-DATA_DIR=/var/lib/tunnelgate
 ROUTES_DIR=/etc/nginx/tunnelgate
 
 # ------------------------------------------------------------------ 1. packages
@@ -100,17 +142,33 @@ say "creating the tunnel user"
 if id tunnelgate >/dev/null 2>&1; then
     ok "user tunnelgate already exists"
 else
-    useradd --system --create-home --home-dir "$DATA_DIR" \
+    useradd --system --create-home --home-dir /var/lib/tunnelgate \
         --shell /usr/sbin/nologin --comment "TunnelGate reverse tunnels" tunnelgate
     ok "user tunnelgate created"
 fi
-install -d -m 0755 -o tunnelgate -g tunnelgate "$DATA_DIR/.ssh"
-if [ ! -f "$DATA_DIR/.ssh/authorized_keys" ]; then
-    install -m 0600 -o tunnelgate -g tunnelgate "$DATA_DIR"/.ssh/authorized_keys.tmp 2>/dev/null || true
-    install -m 0600 -o tunnelgate -g tunnelgate /dev/null "$DATA_DIR/.ssh/authorized_keys"
+if [ "$RUN_USER" = tunnelgate ]; then
+    install -d -m 0755 -o tunnelgate -g tunnelgate "$DATA_DIR/.ssh"
+    if [ ! -f "$DATA_DIR/.ssh/authorized_keys" ]; then
+        install -m 0600 -o tunnelgate -g tunnelgate "$DATA_DIR"/.ssh/authorized_keys.tmp 2>/dev/null || true
+        install -m 0600 -o tunnelgate -g tunnelgate /dev/null "$DATA_DIR/.ssh/authorized_keys"
+    fi
+    chown tunnelgate:tunnelgate "$DATA_DIR/.ssh/authorized_keys"
+    chmod 0600 "$DATA_DIR/.ssh/authorized_keys"
+else
+    if ! id "$RUN_USER" >/dev/null 2>&1; then
+        useradd --system --create-home --home-dir "/var/lib/$RUN_USER" \
+            --shell /usr/sbin/nologin --comment "TunnelGate panel" "$RUN_USER"
+        ok "user $RUN_USER created"
+    else
+        ok "user $RUN_USER already exists"
+    fi
+    install -d -m 0700 -o "$RUN_USER" -g "$RUN_GROUP" "$DATA_DIR/.ssh"
+    if [ ! -f "$DATA_DIR/.ssh/authorized_keys" ]; then
+        install -m 0600 -o "$RUN_USER" -g "$RUN_GROUP" /dev/null "$DATA_DIR/.ssh/authorized_keys"
+    fi
+    chown "$RUN_USER:$RUN_GROUP" "$DATA_DIR/.ssh/authorized_keys"
+    chmod 0600 "$DATA_DIR/.ssh/authorized_keys"
 fi
-chown tunnelgate:tunnelgate "$DATA_DIR/.ssh/authorized_keys"
-chmod 0600 "$DATA_DIR/.ssh/authorized_keys"
 ok "authorized_keys ready at $DATA_DIR/.ssh/authorized_keys"
 
 # ------------------------------------------------------------------ 3. sshd drop-in
@@ -124,6 +182,20 @@ if ! grep -q '^Include /etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config; the
     chmod 0644 /etc/ssh/sshd_config
 fi
 install -m 0644 "$REPO/deploy/sshd/tunnelgate.conf" /etc/ssh/sshd_config.d/tunnelgate.conf
+if [ "$RUN_USER" != tunnelgate ]; then
+    cat >/etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf <<EOF
+# Written by scripts/setup-server.sh for --run-as $RUN_USER.
+# sshd reads authorized_keys through the panel account's own helper: the panel's
+# $DATA_DIR is 0700 $RUN_USER, which the tunnel login account cannot traverse.
+Match User tunnelgate
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand /bin/cat "$DATA_DIR/.ssh/authorized_keys"
+    AuthorizedKeysCommandUser $RUN_USER
+EOF
+    chmod 0644 /etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf
+else
+    rm -f /etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf
+fi
 # sshd's Port directive REPLACES the default 22 rather than adding to it, so a single
 # 'Port $SSH_PORT' would silently drop 22 - and the operator's own SSH session with it.
 # Write both explicit Port lines in their own drop-in; the tunnel account's Match block
@@ -165,11 +237,20 @@ ok "sshd accepts the drop-in and was reloaded (listening on 22 and $SSH_PORT)"
 # ------------------------------------------------------------------ 4. data dirs + env
 say "preparing data directories and the environment file"
 install -d -m 0755 -o tunnelgate -g tunnelgate "$DATA_DIR"
+# A custom panel account (--run-as NAME) gets the data directory, the generated nginx
+# includes and the backup directory instead; the SSH login account stays tunnelgate.
+if [ "$RUN_USER" != tunnelgate ]; then
+    chown "$RUN_USER:$RUN_GROUP" "$DATA_DIR"
+    chmod 0755 "$DATA_DIR"
+fi
 # The panel writes routes.conf atomically (temp file + rename) so it must be able to
 # CREATE files here; nginx reads the include as root, so 0750 is enough. A root-owned
 # directory makes every monitor cycle fail with PermissionError.
 install -d -m 0750 -o tunnelgate -g tunnelgate "$ROUTES_DIR"
 install -d -m 0755 -o tunnelgate -g tunnelgate /var/backups/tunnelgate
+if [ "$RUN_USER" != tunnelgate ]; then
+    chown "$RUN_USER:$RUN_GROUP" "$ROUTES_DIR" /var/backups/tunnelgate
+fi
 
 if [ -f "$ENV_FILE" ]; then
     ok "$ENV_FILE already exists - leaving it alone"
@@ -304,13 +385,28 @@ say "initialising the database"
 set -a; . "$ENV_FILE"; set +a
 # app.cli is imported as a module, so the cwd has to be the repo, not the caller's.
 cd "$REPO"
-"$REPO/.venv/bin/python" -m app.cli init-db
-"$REPO/.venv/bin/python" -m app.cli seed-admin --password "$TUNNELGATE_ADMIN_PASSWORD"
+if [ "$RUN_USER" = "$(id -un)" ]; then
+    "$REPO/.venv/bin/python" -m app.cli init-db
+    "$REPO/.venv/bin/python" -m app.cli seed-admin --password "$TUNNELGATE_ADMIN_PASSWORD"
+else
+    # init-db as root would leave a root-owned sqlite file the panel account cannot write.
+    runuser -u "$RUN_USER" --preserve-environment -- "$REPO/.venv/bin/python" -m app.cli init-db
+    runuser -u "$RUN_USER" --preserve-environment -- "$REPO/.venv/bin/python" -m app.cli \
+        seed-admin --password "$TUNNELGATE_ADMIN_PASSWORD"
+fi
 ok "database ready (admin user seeded from TUNNELGATE_ADMIN_PASSWORD)"
 
 # ------------------------------------------------------------------ 7. systemd
 say "installing and starting the panel service"
 install -m 0644 "$REPO/deploy/systemd/tunnelgate.service" /etc/systemd/system/tunnelgate.service
+if [ "$RUN_USER" != tunnelgate ]; then
+    sed -i \
+        -e "s#^User=tunnelgate\$#User=$RUN_USER#" \
+        -e "s#^Group=tunnelgate\$#Group=$RUN_GROUP#" \
+        -e "s#/var/lib/tunnelgate#$DATA_DIR#g" \
+        /etc/systemd/system/tunnelgate.service
+    chown -R "$RUN_USER:$RUN_GROUP" "$REPO"
+fi
 install -m 0644 "$REPO/deploy/systemd/tunnelgate-nginx-reload.service" \
     /etc/systemd/system/tunnelgate-nginx-reload.service
 install -m 0644 "$REPO/deploy/systemd/tunnelgate-nginx-reload.path" \
@@ -331,7 +427,7 @@ for f in "$ROUTES_DIR/routes.conf" "$ROUTES_DIR/routes.auth.conf"; do
     if [ ! -f "$f" ]; then
         printf '# GENERATED by TunnelGate - DO NOT EDIT.\n' > "$f"
     fi
-    chown tunnelgate:tunnelgate "$f" 2>/dev/null || true
+    chown "$RUN_USER:$RUN_GROUP" "$f" 2>/dev/null || true
     chmod 0640 "$f"
 done
 # the panel regenerates these on the first monitor cycle

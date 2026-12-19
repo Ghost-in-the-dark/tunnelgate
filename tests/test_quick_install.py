@@ -1224,6 +1224,44 @@ def test_setup_server_ships_the_same_ssh_port_handling() -> None:
     assert "--ssh-port" in text
 
 
+def test_quick_install_accepts_a_custom_panel_account() -> None:
+    """--run-as NAME moves the panel, keeps tunnelgate as the SSH login, and wires the helper."""
+    text = _text()
+    assert "authorized_keys_reader()" in text
+    assert "AuthorizedKeysCommandUser $KEY_READER" in text
+    assert 'AuthorizedKeysCommand /bin/cat "$AUTHORIZED_KEYS"' in text
+    assert "/etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf" in text
+    assert "check_run_as_name" in text
+    assert "--run-as must be user, root or a plain account name" in text
+    assert "DATA_DIR=/var/lib/$RUN_USER/data" in text
+
+
+def test_setup_server_accepts_a_custom_panel_account() -> None:
+    """The full-install sibling supports the same custom account and helper drop-in."""
+    text = (REPO / "scripts" / "setup-server.sh").read_text()
+    assert "--run-as" in text
+    assert "--data-dir" in text
+    assert "tunnelgate-authorized-keys.conf" in text
+    assert 'AuthorizedKeysCommand /bin/cat "$DATA_DIR/.ssh/authorized_keys"' in text
+    assert "AuthorizedKeysCommandUser $RUN_USER" in text
+    assert "s#^User=tunnelgate\\$#User=$RUN_USER#" in text
+    assert "s#^Group=tunnelgate\\$#Group=$RUN_GROUP#" in text
+
+
+def test_installers_refuse_a_data_dir_under_tmp() -> None:
+    """The shipped unit sets PrivateTmp=yes, so a database under /tmp would vanish."""
+    for script in (QUICK_SH, REPO / "scripts" / "setup-server.sh"):
+        text = script.read_text()
+        assert "/tmp/*" in text or "PrivateTmp" in text, script.name
+
+
+def test_setup_server_runs_the_panel_commands_as_the_service_account() -> None:
+    """init-db as root would leave the custom account unable to write its own database."""
+    text = (REPO / "scripts" / "setup-server.sh").read_text()
+    assert 'chown -R "$RUN_USER:$RUN_GROUP" "$REPO"' in text
+    assert 'chown "$RUN_USER:$RUN_GROUP" "$f"' in text
+
+
 # ------------------------------------------------- rotate-key confirmation
 def test_rotate_key_of_an_installed_router_requires_confirmation() -> None:
     """A mis-click must not revoke the key a live tunnel is using."""

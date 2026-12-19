@@ -62,7 +62,7 @@ read the output.
 | Scripts, monitoring, ticket attachments | `doctor --json`, `check-schema --json`, `console-url --json` |
 
 ```bash
-python -m app.cli --version      # tunnelgate 1.7.2  (argparse "version" action, exit 0)
+python -m app.cli --version      # tunnelgate 1.7.3  (argparse "version" action, exit 0)
 python -m app.cli                # prints help, exit 2
 ```
 
@@ -169,7 +169,7 @@ exit code, or on `"ok": false` in the JSON.
 
 ```console
 $ .venv/bin/python -m app.cli doctor
-OK   python: 3.13.5 / tunnelgate 1.7.2
+OK   python: 3.13.5 / tunnelgate 1.7.3
 WARN secret key: not set (dev mode)
       -> fine for development; production refuses to start without it
 OK   cookie flags: secure=False
@@ -190,10 +190,10 @@ The machine-readable shape is `Report.render(as_json=True)`:
 
 ```json
 {
-  "version": "1.7.2",
+  "version": "1.7.3",
   "ok": false,
   "checks": [
-    {"name": "python", "status": "ok", "detail": "3.13.5 / tunnelgate 1.7.2", "fix": ""},
+    {"name": "python", "status": "ok", "detail": "3.13.5 / tunnelgate 1.7.3", "fix": ""},
     {"name": "secret key", "status": "warn", "detail": "not set (dev mode)",
      "fix": "fine for development; production refuses to start without it"}
   ]
@@ -212,7 +212,7 @@ often not the function name.
 
 #### `_check_runtime` - "python", "secret key", "cookie flags"
 
-- `_check_version` emits `OK python: 3.13.5 / tunnelgate 1.7.2` - the interpreter triplet
+- `_check_version` emits `OK python: 3.13.5 / tunnelgate 1.7.3` - the interpreter triplet
   plus `app.__version__`. It never fails; a wrong Python fails at import instead.
 - **secret key**: `TUNNELGATE_SECRET_KEY` set is `OK`. Unset in `TUNNELGATE_ENV=production`
   is a **failure** (the app refuses to start and stored console keys cannot be decrypted);
@@ -281,16 +281,18 @@ Fix: `apt-get install -y iproute2`.
 #### `_check_authorized_keys_readable` - "authorized_keys"
 
 The check whose name is least self-explanatory and whose failure is most confusing:
-**can the SSH account read the file?** `sshd` switches to that account before opening
-`authorized_keys`, so a root-owned `0600` file - exactly what a panel started as root writes -
-makes every router fail with `Permission denied (publickey)` while the log only says
-`Could not open user '...' authorized keys: Permission denied`. Nothing else in the report
-would notice.
+**can the account sshd reads the file as actually read it?** `sshd` switches to that account
+before opening `authorized_keys`, so a root-owned `0600` file - exactly what a panel started as
+root writes - makes every router fail with `Permission denied (publickey)` while the log only
+says `Could not open user '...' authorized keys: Permission denied`. Nothing else in the
+report would notice. The account is `TUNNELGATE_SSH_USER` by default, or the
+`AuthorizedKeysCommandUser` helper from the installed sshd drop-in(s) when the panel runs as a
+custom account (`--run-as NAME`).
 
 It judges from mode bits (`_readable_by`), **not** `os.access()`: `doctor` usually runs as
 root, and root passes every check, which is precisely the wrong answer. A directory needs the
 execute bit as well as read, since `sshd` has to walk into it. Failure prints the
-`chown tunnelgate:tunnelgate ...; chmod 0700 <dir>; chmod 0600 <file>` sequence.
+`chown <reader>:<reader> ...; chmod 0700 <dir>; chmod 0600 <file>` sequence.
 
 #### `_check_slug_namespace` - "slug namespace" (path mode only)
 

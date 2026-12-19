@@ -175,10 +175,64 @@ def ssh_account_ids(settings: Settings) -> tuple[int, int] | None:
     "Could not open user '<user>' authorized keys: Permission denied".
     """
     try:
-        entry = pwd.getpwnam(settings.ssh_user)
+        entry = pwd.getpwnam(authorized_keys_reader(settings))
     except (ImportError, KeyError):
         return None
     return entry.pw_uid, entry.pw_gid
+
+
+SSHD_DROPIN_DIR = Path("/etc/ssh/sshd_config.d")
+
+
+def authorized_keys_command_user(text: str) -> str | None:
+    """The account named by AuthorizedKeysCommandUser, when the drop-in uses a helper.
+
+    With the shipped drop-in sshd opens authorized_keys as the SSH login account itself.
+    A host whose panel runs as a different unprivileged account (for example --run-as tgpanel)
+    nevertheless keeps 'tunnelgate' as the login account: the drop-in then sets
+    AuthorizedKeysCommand /bin/cat <path> + AuthorizedKeysCommandUser <panel account>, so
+    sshd never has to traverse a directory that account cannot read. Both directives are
+    needed; a stray CommandUser alone is not a valid sshd configuration.
+    """
+    command = None
+    user = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, value = parts[0].lower(), parts[1].strip()
+        if key == "authorizedkeyscommand":
+            command = value
+        elif key == "authorizedkeyscommanduser":
+            user = value.split()[0] if value.split() else None
+    if command and user:
+        return user
+    return None
+
+
+def authorized_keys_reader(settings: Settings) -> str:
+    """The account sshd reads authorized_keys as: helper user if configured, else ssh_user.
+
+    Both the shipped drop-in (tunnelgate.conf) and the optional helper drop-in
+    (tunnelgate-authorized-keys.conf) are consulted: sshd merges every Match block for the
+    same user, so the helper directives may live in either file.
+    """
+    try:
+        files = sorted(SSHD_DROPIN_DIR.glob("*tunnelgate*.conf"))
+    except OSError:
+        files = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        user = authorized_keys_command_user(text)
+        if user:
+            return user
+    return settings.ssh_user
 
 
 def _stat_mode(path: Path) -> int | None:
@@ -264,7 +318,7 @@ def repair_authorized_keys_dir(settings: Settings) -> bool:
             "authorized_keys directory %s was not reachable by %s; took ownership of it so "
             "sshd can read the keys again",
             parent,
-            settings.ssh_user,
+            authorized_keys_reader(settings),
         )
         return True
     return False

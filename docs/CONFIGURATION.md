@@ -218,7 +218,7 @@ listeners; these settings tell it where that file is and how to reach sshd.
 | `TUNNELGATE_SSH_PORT` | `22` | sshd port for the same probe. |
 | `TUNNELGATE_SSH_USER` | `tunnelgate` | The system account that holds the forwards. Every key line is constrained to it. |
 | `TUNNELGATE_SSH_HOST_KEY_PATH` | `/etc/ssh/ssh_host_ed25519_key.pub` | Host key whose fingerprint the installer pins for the router. |
-| `TUNNELGATE_AUTHORIZED_KEYS_PATH` | `./data/authorized_keys` | The rendered key file sshd reads. Must be writable by the panel and readable **as** the tunnel user, and must not live somewhere world-writable. |
+| `TUNNELGATE_AUTHORIZED_KEYS_PATH` | `./data/authorized_keys` | The rendered key file sshd reads. Must be writable by the panel and readable **as** the account sshd reads it as: the tunnel user, or the `AuthorizedKeysCommandUser` helper when the installer ran with `--run-as NAME` (then the panel's own account owns the file). Must not live somewhere world-writable. |
 | `TUNNELGATE_AUTHORIZED_KEYS_MODE` | `384` (`0o600`) | File mode applied to `authorized_keys`. **Decimal integer** - see [Trap 6](#trap-6-authorized_keys_mode-is-a-decimal-int-holding-an-octal-value). |
 | `TUNNELGATE_SSHD_RELOAD_COMMAND` | empty | Command to reload sshd after a rewrite. Like the proxy reload command, it is split into argv with `shlex` and run without a shell - pipes and redirects do not work; give one executable with arguments. Empty is correct: sshd re-reads `authorized_keys` on the next authentication, so a new key works without a reload. |
 

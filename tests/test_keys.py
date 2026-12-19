@@ -256,6 +256,37 @@ def test_authorized_keys_owner_is_none_without_a_known_ssh_account(tmp_path, set
     assert keys_service.authorized_keys_owner(target, unknown) is None
 
 
+def test_authorized_keys_command_user_requires_a_command_and_a_user() -> None:
+    """Both directives make a helper; a stray CommandUser alone is not one."""
+    block = (
+        "Match User tunnelgate\n"
+        "    AuthorizedKeysFile none\n"
+        '    AuthorizedKeysCommand /bin/cat "/var/lib/tgpanel/data/.ssh/authorized_keys"\n'
+        "    AuthorizedKeysCommandUser tgpanel\n"
+    )
+    assert keys_service.authorized_keys_command_user(block) == "tgpanel"
+    assert (
+        keys_service.authorized_keys_command_user("    AuthorizedKeysCommandUser tgpanel\n") is None
+    )
+    assert keys_service.authorized_keys_command_user("Match User tunnelgate\n") is None
+
+
+def test_authorized_keys_reader_uses_the_helper_dropin(tmp_path, settings):
+    """With --run-as NAME sshd reads the key file as NAME, not as tunnelgate."""
+    dropin = tmp_path / "tunnelgate-authorized-keys.conf"
+    dropin.write_text(
+        "Match User tunnelgate\n"
+        "    AuthorizedKeysFile none\n"
+        "    AuthorizedKeysCommand /bin/cat /var/lib/tgpanel/data/.ssh/authorized_keys\n"
+        "    AuthorizedKeysCommandUser tgpanel\n",
+        encoding="utf-8",
+    )
+    with mock.patch.object(keys_service, "SSHD_DROPIN_DIR", tmp_path):
+        assert keys_service.authorized_keys_reader(settings) == "tgpanel"
+    with mock.patch.object(keys_service, "SSHD_DROPIN_DIR", tmp_path / "missing"):
+        assert keys_service.authorized_keys_reader(settings) == settings.ssh_user
+
+
 def _stranger() -> pwd.struct_passwd:
     """A synthetic account that owns nothing in this test.
 

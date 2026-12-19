@@ -8,6 +8,28 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
 does not require reinstalling every router.
 
+## [1.7.3] - 2026-12-19
+
+### Added
+
+- **The panel can run as a custom unprivileged account.** `scripts/quick-install.sh` and
+  `scripts/setup-server.sh` take `--run-as NAME` (for example `--run-as tgpanel`): the account is
+  created passwordless and shell-less if missing, owns the data directory (default
+  `/var/lib/NAME/data`), the generated routes and the database, and the systemd unit is rendered
+  with `User=`/`Group=NAME`. The account the **routers** log in as stays the unprivileged
+  `tunnelgate` account in every mode. Because the panel's `0700` data directory is not
+  traversable by `tunnelgate`, both installers add
+  `/etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf` with `AuthorizedKeysFile none`,
+  `AuthorizedKeysCommand /bin/cat <authorized_keys>` and `AuthorizedKeysCommandUser NAME` for
+  the same `Match User tunnelgate` block; the shipped `deploy/sshd/tunnelgate.conf` is unchanged.
+  `--data-dir DIR` picks the data directory explicitly; a path under `/tmp` or `/var/tmp` is
+  refused because the shipped unit sets `PrivateTmp=yes`.
+- **The panel follows the reader account.** `app/services/keys.py` learns the account sshd reads
+  `authorized_keys` as from the installed drop-in(s) (`AuthorizedKeysCommandUser`, else
+  `TUNNELGATE_SSH_USER`) and keeps the file and `.ssh` owned by that account; `app.cli doctor`
+  judges readability as that account instead of reporting a false failure for a custom panel
+  user.
+
 ## [1.7.2] - 2026-12-18
 
 ### Added

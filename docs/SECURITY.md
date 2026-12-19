@@ -134,6 +134,15 @@ Match User tunnelgate
 Load it with `Include /etc/ssh/sshd_config.d/tunnelgate.conf` and validate with `sshd -t`
 before reloading - a broken `Match` block locks you out.
 
+When the panel runs as a custom unprivileged account (`--run-as NAME`, see
+[INSTALL_SERVER.md](INSTALL_SERVER.md) §3), the installers add a second drop-in,
+`/etc/ssh/sshd_config.d/tunnelgate-authorized-keys.conf`, with the same `Match User tunnelgate`
+block plus `AuthorizedKeysFile none`, `AuthorizedKeysCommand /bin/cat <authorized_keys>` and
+`AuthorizedKeysCommandUser NAME`. The capability is unchanged - the key still opens only a
+reverse listener - sshd merely reads the file as `NAME` because the panel's `0700` data
+directory is no longer traversable by `tunnelgate`. `deploy/sshd/tunnelgate.conf` itself stays
+byte-identical to the block above.
+
 The panel's own listen address and the tunnel listeners' address are two separate settings
 (`TUNNELGATE_PANEL_BIND_ADDRESS` and `TUNNELGATE_TUNNEL_BIND_ADDRESS`), and moving the panel
 does not move the listeners. Everything below assumes the shipped value: the listeners are on

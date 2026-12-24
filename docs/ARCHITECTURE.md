@@ -121,7 +121,7 @@ sequenceDiagram
     API->>API: monitor: ss sees the listener, health check against LuCI
     API->>DB: status=online, RouterRuntime.tunnel_present=true
     R->>API: POST /{id}/heartbeat every 60 s (X-Api-Token)
-    API-->>R: {status, tunnel_present, desired:{heartbeat_url, agent_update?}, console?}
+    API-->>R: {status, tunnel_present, desired:{heartbeat_url, ssh, agent_update?}, console?}
     UI->>API: GET /{id}/status (polled every 2 s)
     API-->>UI: phase=done
     UI-->>OP: redirect to /routers/{id}
@@ -465,10 +465,13 @@ stateDiagram-v2
 * The one thing it *does* decide is where the router dials next. `desired.heartbeat_url` is
   built from the agent endpoint (an admin-editable database override, else
   `TUNNELGATE_PANEL_URL` - see [API.md](API.md#settings-admin-only-csrf)) and the agent adopts
-  it verbatim when it differs from its own UCI setting. That is the only way an operator can
-  move the panel to a new hostname or port without re-running the installer on every device in
-  the field, and it is why the panel's internal address and the address routers use are two
-  separate settings rather than one.
+  it verbatim when it differs from its own UCI setting. `desired.ssh` repeats the endpoint from
+  `TUNNELGATE_SSH_HOST` / `TUNNELGATE_SSH_PORT` / `TUNNELGATE_SSH_USER` with the host key
+  fingerprint, and the agent (1.3+) moves its reverse tunnel to it after `ssh-keyscan` verifies
+  the key and rewrites its UCI and `known_hosts`. Together these are the only way an operator
+  can move the panel to a new hostname or port without re-running the installer on every device
+  in the field, and they are why the panel's internal address and the address routers use are
+  two separate settings rather than one.
 * `stale_offline_seconds` (default 90) covers the case where `ss` is unavailable: a router whose
   heartbeat stopped is demoted to offline.
 

@@ -46,7 +46,7 @@ set -u
 # explicitly below, so this default never gets in the way.
 umask 077
 
-CLIENT_VERSION="1.2"
+CLIENT_VERSION="1.3"
 EXCHANGE_PATH="/api/v1/routers/bootstrap/exchange"
 
 # Absolute paths on a real OpenWrt install. Each can be redirected for testing (the test
@@ -836,6 +836,7 @@ umask 077
 # it and have root truncate or append to a file of their choosing. The cost of closing that is
 # one mktemp -d per reconnect.
 TMP_DIR=""
+SSH_PID=""
 
 make_tmp_dir() {
     [ -n "$TMP_DIR" ] && return 0
@@ -854,6 +855,12 @@ cleanup() {
 # procd stops this process with SIGTERM: without a handler the trap on EXIT still fires under
 # dash/busybox ash, but an explicit handler makes the intent readable.
 on_signal() {
+    # The ssh child must not survive the loop: procd stops this process to restart the
+    # tunnel (agent self-update, an endpoint change from the panel), and an orphaned ssh
+    # would keep the old reverse forwards alive against a stale config.
+    if [ -n "$SSH_PID" ]; then
+        kill "$SSH_PID" 2>/dev/null
+    fi
     cleanup
     trap - EXIT INT TERM
     exit 143
@@ -966,12 +973,19 @@ while :; do
 
     set -- "$@" "$ssh_user@$ssh_host"
 
+    # Run ssh in the background and wait for it: under dash/busybox ash a signal sent to the
+    # loop is delivered only when the foreground child exits, so a connected tunnel would
+    # ignore SIGTERM (and a panel-driven endpoint change would not reconnect) for as long as
+    # the session lives. wait(1) is interruptible by a trap.
     if [ -n "$stderr_file" ]; then
-        "$@" 2>"$stderr_file"
+        "$@" 2>"$stderr_file" &
     else
-        "$@" 2>/dev/null
+        "$@" 2>/dev/null &
     fi
+    SSH_PID=$!
+    wait "$SSH_PID"
     rc=$?
+    SSH_PID=""
 
     # ssh(1) diagnostics (host key mismatch, "remote port forwarding failed", DNS errors) are
     # the only useful text and contain no key material - forward them to syslog ourselves,
@@ -982,7 +996,10 @@ while :; do
     rm -f "$stderr_file"
 
     log "ssh exited rc=$rc, reconnecting in ${RETRY_SECONDS}s"
-    sleep "$RETRY_SECONDS"
+    sleep "$RETRY_SECONDS" &
+    SSH_PID=$!
+    wait "$SSH_PID"
+    SSH_PID=""
 done
 TG_EOF_LOOP
     chmod 0755 "$LOOP_BIN"
@@ -1002,6 +1019,9 @@ write_heartbeat_bin() {
 #   * POST metadata to the panel so a quiet tunnel still proves the router is alive;
 #   * adopt the heartbeat_url the panel puts in its "desired" payload, so a panel that moved
 #     does not orphan routers that are already installed;
+#   * adopt the ssh endpoint the panel puts in desired.ssh (host, port, username, host key
+#     fingerprint), so a router whose tunnel dials the old panel follows a move without a
+#     re-install; the host key is verified against the fingerprint before anything changes;
 #   * consume the console key registration delivered in the response: when the serial in
 #     UCI is behind the serial shipped by the panel, rewrite the tunnelgate-console line in
 #     /etc/dropbear/authorized_keys, bump the stored serial and report console_installed;
@@ -1022,7 +1042,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.2"
+CLIENT_VERSION="1.3"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -1593,6 +1613,163 @@ self_update_agent() {
     return 0
 }
 
+# ssh_host_key_pin <host> <port> <fingerprint-before-hash> -> 0 when the host answered with
+# exactly the key the panel named and known_hosts now pins it. Never accepts a key that merely
+# contains the wanted fingerprint, and never reports an unreachable host as a mismatch.
+ssh_host_key_pin() {
+    _kh_host=$1
+    _kh_port=$2
+    _kh_want=$3
+    if ! command -v ssh-keyscan >/dev/null 2>&1 || ! command -v ssh-keygen >/dev/null 2>&1; then
+        log "desired ssh endpoint $_kh_host:$_kh_port not verified: ssh-keyscan or ssh-keygen is missing"
+        return 1
+    fi
+    _kh_known=$(cfg_get known_hosts_path)
+    [ -n "$_kh_known" ] || _kh_known=${TG_KNOWN_HOSTS:-/root/.ssh/known_hosts}
+    _kh_scan="$TMP_DIR/keyscan"
+    _kh_pool=""
+    _kh_reachable=0
+    for _kh_t in ed25519 rsa ecdsa; do
+        if ssh-keyscan -T 10 -p "$_kh_port" -t "$_kh_t" "$_kh_host" >"$_kh_scan" 2>/dev/null &&
+            [ -s "$_kh_scan" ]; then
+            _kh_reachable=1
+            _kh_pool=$(
+                while IFS= read -r _kh_cand; do
+                    case "$_kh_cand" in
+                    "" | "#"*) continue ;;
+                    esac
+                    _kh_fp=$(printf '%s\n' "$_kh_cand" | ssh-keygen -lf - 2>/dev/null | awk 'NR == 1 { print $2 }')
+                    if [ "$_kh_fp" = "$_kh_want" ]; then
+                        printf '%s\n' "$_kh_cand"
+                    fi
+                done <"$_kh_scan"
+            )
+            if [ -n "$_kh_pool" ]; then
+                break
+            fi
+        fi
+    done
+    rm -f "$_kh_scan"
+    if [ -z "$_kh_pool" ]; then
+        if [ "$_kh_reachable" = "1" ]; then
+            log "desired ssh endpoint $_kh_host:$_kh_port answered with a host key that does not match $_kh_want"
+        else
+            log "desired ssh endpoint $_kh_host:$_kh_port is unreachable: ssh-keyscan got no answer at all"
+        fi
+        return 1
+    fi
+    _kh_dir=$(dirname "$_kh_known")
+    mkdir -p "$_kh_dir" 2>/dev/null
+    chmod 0700 "$_kh_dir" 2>/dev/null
+    [ -f "$_kh_known" ] || : >"$_kh_known" 2>/dev/null
+    chmod 0600 "$_kh_known" 2>/dev/null
+    _kh_hostpat=$_kh_host
+    [ "$_kh_port" = "22" ] || _kh_hostpat="[$_kh_host]:$_kh_port"
+    _kh_tmp="$_kh_known.tg-new.$$"
+    grep -vF "$_kh_hostpat " "$_kh_known" >"$_kh_tmp" 2>/dev/null || : >"$_kh_tmp"
+    printf '%s\n' "$_kh_pool" >>"$_kh_tmp" || {
+        rm -f "$_kh_tmp"
+        return 1
+    }
+    chmod 0600 "$_kh_tmp" 2>/dev/null
+    if ! mv "$_kh_tmp" "$_kh_known" 2>/dev/null; then
+        rm -f "$_kh_tmp"
+        return 1
+    fi
+    return 0
+}
+
+# restart_ssh_loop signals the running loop so it re-reads UCI and dials the new endpoint.
+# procd respawns it (the loop traps SIGTERM and kills its own ssh child). The pidfile is what
+# the init script asks procd to write; pidof and /proc are fallbacks for a procd that did not.
+restart_ssh_loop() {
+    _rl_pid=""
+    _rl_pidfile=${TG_LOOP_PIDFILE:-/var/run/tunnelgate.pid}
+    if [ -r "$_rl_pidfile" ]; then
+        _rl_pid=$(tr -cd '0-9' <"$_rl_pidfile" 2>/dev/null)
+    fi
+    if [ -z "$_rl_pid" ] && command -v pidof >/dev/null 2>&1; then
+        _rl_pid=$(pidof ssh-loop 2>/dev/null | awk '{ print $1 }')
+    fi
+    if [ -n "$_rl_pid" ] && kill -TERM "$_rl_pid" 2>/dev/null; then
+        log "tunnel reconnect requested: signalled ssh-loop pid $_rl_pid"
+    else
+        log "tunnel reconnect pending: no running ssh-loop to signal; it will read the new endpoint on its next start"
+    fi
+    return 0
+}
+
+# adopt_ssh_endpoint: follow desired.ssh when it names a different ssh endpoint. The endpoint
+# is only written after the host's key has been verified against the panel's fingerprint; a
+# wrong key, an unreachable host or a missing fingerprint leaves the stored config untouched.
+adopt_ssh_endpoint() {
+    _ae_host=$(json_get desired.ssh.host "$RESPONSE")
+    [ -n "$_ae_host" ] || return 0
+    _ae_port=$(json_get desired.ssh.port "$RESPONSE")
+    _ae_user=$(json_get desired.ssh.username "$RESPONSE")
+    _ae_fp=$(json_get desired.ssh.host_key_fingerprint "$RESPONSE")
+    case "$_ae_host" in
+    -* | *[!A-Za-z0-9._:%-]*)
+        log "ignoring desired ssh host: not a host name or address"
+        return 0
+        ;;
+    esac
+    case "$_ae_port" in
+    "" | *[!0-9]*)
+        log "ignoring desired ssh endpoint: port is not a number"
+        return 0
+        ;;
+    esac
+    if [ "$_ae_port" -lt 1 ] || [ "$_ae_port" -gt 65535 ]; then
+        log "ignoring desired ssh endpoint: port out of range"
+        return 0
+    fi
+    [ -n "$_ae_user" ] || _ae_user=root
+    case "$_ae_user" in
+    -* | *[!A-Za-z0-9._-]*)
+        log "ignoring desired ssh endpoint: invalid user name"
+        return 0
+        ;;
+    esac
+    case "$_ae_fp" in
+    "")
+        log "panel moved the ssh endpoint to $_ae_user@$_ae_host:$_ae_port but named no host key fingerprint; refusing to move the tunnel"
+        return 0
+        ;;
+    SHA256:*) ;;
+    *)
+        log "ignoring desired ssh host key fingerprint: not a SHA256 fingerprint"
+        return 0
+        ;;
+    esac
+    case "$_ae_fp" in
+    *[!A-Za-z0-9+/=:]*)
+        log "ignoring desired ssh host key fingerprint: contains unexpected characters"
+        return 0
+        ;;
+    esac
+    _ae_cur_host=$(cfg_get ssh_host)
+    _ae_cur_port=$(cfg_get ssh_port)
+    _ae_cur_user=$(cfg_get ssh_user)
+    [ -n "$_ae_cur_port" ] || _ae_cur_port=22
+    [ -n "$_ae_cur_user" ] || _ae_cur_user=root
+    if [ "$_ae_host" = "$_ae_cur_host" ] && [ "$_ae_port" = "$_ae_cur_port" ] &&
+        [ "$_ae_user" = "$_ae_cur_user" ]; then
+        return 0
+    fi
+    if ! ssh_host_key_pin "$_ae_host" "$_ae_port" "$_ae_fp"; then
+        log "panel moved the ssh endpoint to $_ae_user@$_ae_host:$_ae_port but its host key could not be verified; keeping the stored endpoint"
+        return 0
+    fi
+    if cfg_set ssh_host "$_ae_host" && cfg_set ssh_port "$_ae_port" && cfg_set ssh_user "$_ae_user"; then
+        log "panel moved: ssh endpoint updated to $_ae_user@$_ae_host:$_ae_port"
+        restart_ssh_loop
+    else
+        log "panel moved the ssh endpoint to $_ae_user@$_ae_host:$_ae_port but UCI could not be updated"
+    fi
+    return 0
+}
+
 heartbeat_url=$(cfg_get heartbeat_url)
 api_token=$(cfg_get api_token)
 console_enabled=$(cfg_get console_enabled)
@@ -1683,6 +1860,12 @@ if [ -n "$desired_agent_version" ] && [ -n "$desired_agent_url" ] && [ -n "$desi
     *) log "ignoring desired agent_update URL '$desired_agent_url': not an http(s) URL" ;;
     esac
 fi
+
+# --- ssh endpoint -------------------------------------------------------------------------
+# The tunnel endpoint the router dials is adopted here, after self-update has put any new
+# ssh-loop bytes on disk and before the console flow (which may exit early). The endpoint
+# only changes once the host key matches the panel's fingerprint (adopt_ssh_endpoint).
+adopt_ssh_endpoint
 
 # --- console key registration -------------------------------------------------------------
 # Only when the panel enabled the console for this router; otherwise this is a no-op.

@@ -1191,11 +1191,11 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.3")
+    bundle = _test_bundle("1.4")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.3",
+            "version": "1.4",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": hashlib.sha256(bundle).hexdigest(),
         }
@@ -1204,7 +1204,7 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uci_options(config)["client_version"] == "1.3"
+    assert uci_options(config)["client_version"] == "1.4"
     assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
     assert "tunnel not restarted" in result.stderr
     assert any(c["path"].endswith("/agent-update") for c in panel.calls)
@@ -1217,11 +1217,11 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.3")
+    bundle = _test_bundle("1.4")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.3",
+            "version": "1.4",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": "0" * 64,
         }
@@ -1232,7 +1232,7 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "checksum mismatch" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.2"
+    assert uci_options(config)["client_version"] == "1.3"
 
 
 # ---------------------------------------------------------------------------------------
@@ -1833,6 +1833,7 @@ def _heartbeat_config(
     token: str = "tok_test",
     luci_sid: str | None = None,
     console_enabled: str = "0",
+    extra: dict | None = None,
 ) -> Path:
     config = tmp / "etc/config/tunnelgate"
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -1844,6 +1845,8 @@ def _heartbeat_config(
     ]
     if luci_sid is not None:
         lines.append(f"\toption luci_sid '{luci_sid}'")
+    for name, value in (extra or {}).items():
+        lines.append(f"\toption {name} '{value}'")
     config.write_text("\n".join(lines) + "\n")
     config.chmod(0o600)
     return config
@@ -1926,6 +1929,7 @@ class _LuciPanel:
 
     def __init__(self, console_first: bool = False) -> None:
         self.calls: list = []
+        self.desired: dict | None = None
         self.port = free_port()
         panel = self
 
@@ -1942,6 +1946,8 @@ class _LuciPanel:
                     parsed = None
                 panel.calls.append(parsed)
                 payload = {"ok": True, "status": "active"}
+                if panel.desired is not None:
+                    payload["desired"] = panel.desired
                 if console_first and len(panel.calls) == 1:
                     payload = {
                         "ok": True,
@@ -3151,3 +3157,248 @@ def test_an_existing_console_user_is_used_but_never_claimed_as_created(tmp_path:
     assert "effective=tg-operator" in text, text
     assert "created=0" in text, text
     assert "ADDUSER_MUST_NOT_RUN" not in text, text
+
+
+def _fake_keyscan(tmp_path: Path, key_name: str = "hostkey") -> tuple:
+    """A fake ssh-keyscan that answers with one freshly generated ed25519 host key."""
+    d = tmp_path / "fake-keyscan"
+    d.mkdir(exist_ok=True)
+    key = d / key_name
+    if not Path(str(key) + ".pub").exists():
+        run(["ssh-keygen", "-t", "ed25519", "-f", str(key), "-N", "", "-q"])
+    fp = run(["ssh-keygen", "-lf", str(key) + ".pub"]).stdout.split()[1]
+    pub = key.with_suffix(".pub").read_text().strip()
+    bindir = d / "bin"
+    bindir.mkdir(exist_ok=True)
+    scan = bindir / "ssh-keyscan"
+    scan.write_text(
+        "#!/bin/sh\n"
+        'port=""; host=""\n'
+        "while [ $# -gt 0 ]; do\n"
+        '  case "$1" in\n'
+        "    -p) port=$2; shift 2 ;;\n"
+        "    -t|-T) shift 2 ;;\n"
+        "    *) host=$1; shift ;;\n"
+        "  esac\n"
+        "done\n"
+        'echo "# $host:$port SSH-2.0-OpenSSH_9.9"\n'
+        f'echo "[$host]:$port {pub}"\n'
+    )
+    scan.chmod(0o755)
+    return bindir, fp
+
+
+@pytest.fixture()
+def ssh_installed(panel, tmp_path: Path):
+    """A staged install whose config names an old ssh endpoint."""
+    script = stage_installer(tmp_path, panel.url, panel.token)
+    env = agent_env(tmp_path)
+    result = run(["dash", str(script)], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    config = tmp_path / "etc/config/tunnelgate"
+    lines = []
+    for line in config.read_text().splitlines():
+        stripped = line.strip()
+        if stripped.startswith("option ssh_host "):
+            line = "\toption ssh_host '192.168.50.10'"
+        elif stripped.startswith("option ssh_port "):
+            line = "\toption ssh_port '22'"
+        elif stripped.startswith("option ssh_user "):
+            line = "\toption ssh_user 'tunnelgate'"
+        lines.append(line)
+    config.write_text("\n".join(lines) + "\n")
+    return {"tmp": tmp_path, "env": env, "config": config, "panel": panel}
+
+
+def _ssh_heartbeat_env(tmp_path: Path, bindir: Path | None) -> tuple:
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(exist_ok=True)
+    env = agent_env(
+        tmp_path,
+        TMPDIR=str(runtime),
+        TG_LIB_DIR=str(AGENT / "lib"),
+        TG_LOOP_PIDFILE=str(tmp_path / "ssh/loop.pid"),
+    )
+    if bindir is not None:
+        env["PATH"] = f"{bindir}:{os.environ['PATH']}"
+    return env, tmp_path / "etc/config/tunnelgate"
+
+
+def plan_like(text: str) -> str:
+    """Everything but the luci_sid line: that is minted fresh on every run."""
+    return "\n".join(line for line in text.splitlines() if "option luci_sid " not in line)
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_heartbeat_adopts_a_moved_ssh_endpoint_after_pinning_its_key(
+    ssh_installed, tmp_path: Path
+) -> None:
+    """The panel moved its sshd: the router follows the endpoint in desired.ssh.
+
+    The host key is verified against the fingerprint the panel named before anything is
+    written; known_hosts is replaced for that host and the running loop is signalled so it
+    redials at once (procd respawns it).
+    """
+    panel, tmp, config = ssh_installed["panel"], ssh_installed["tmp"], ssh_installed["config"]
+    bindir, fp = _fake_keyscan(tmp_path)
+    known = tmp / "ssh/known_hosts"
+    known.parent.mkdir(parents=True, exist_ok=True)
+    known.write_text(
+        "unrelated.example.com ssh-ed25519 AAAAold\n[new.example.com]:9445 ssh-ed25519 AAAAstale\n"
+    )
+    env, _ = _ssh_heartbeat_env(tmp, bindir)
+    sleeper = subprocess.Popen(["sleep", "30"])
+    try:
+        (tmp / "ssh/loop.pid").write_text(f"{sleeper.pid}\n")
+        panel.desired = {
+            "ssh": {
+                "host": "new.example.com",
+                "port": 9445,
+                "username": "tunnelgate",
+                "host_key_fingerprint": fp,
+                "host_key_type": "ssh-ed25519",
+            }
+        }
+        result = run([DASH, str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        options = uci_options(config)
+        assert options["ssh_host"] == "new.example.com", result.stderr
+        assert options["ssh_port"] == "9445"
+        assert options["ssh_user"] == "tunnelgate"
+        assert "panel moved: ssh endpoint updated" in result.stderr
+        lines = known.read_text().splitlines()
+        assert any(line.startswith("[new.example.com]:9445 ssh-ed25519 ") for line in lines), lines
+        assert not any(
+            line.startswith("[new.example.com]:9445 ssh-ed25519 AAAAstale") for line in lines
+        ), lines
+        assert any(line.startswith("unrelated.example.com ") for line in lines), lines
+        assert sleeper.wait(timeout=10) == -15, "ssh-loop was not signalled"
+        assert "tunnel reconnect requested" in result.stderr
+    finally:
+        if sleeper.poll() is None:
+            sleeper.kill()
+            sleeper.wait()
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_heartbeat_refuses_a_moved_ssh_endpoint_with_the_wrong_host_key(
+    ssh_installed, tmp_path: Path
+) -> None:
+    """A key that does not match the panel's fingerprint leaves the stored endpoint alone."""
+    panel, tmp, config = ssh_installed["panel"], ssh_installed["tmp"], ssh_installed["config"]
+    bindir, _fp = _fake_keyscan(tmp_path)
+    env, _ = _ssh_heartbeat_env(tmp, bindir)
+    before = plan_like(config.read_text())
+    panel.desired = {
+        "ssh": {
+            "host": "new.example.com",
+            "port": 9445,
+            "username": "tunnelgate",
+            "host_key_fingerprint": "SHA256:" + "A" * 43,
+            "host_key_type": "ssh-ed25519",
+        }
+    }
+    result = run([DASH, str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert uci_options(config)["ssh_host"] == "192.168.50.10"
+    assert uci_options(config)["ssh_port"] == "22"
+    assert "host key could not be verified" in result.stderr
+    assert plan_like(config.read_text()) == before
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_heartbeat_refuses_a_moved_ssh_endpoint_without_a_fingerprint(
+    ssh_installed, tmp_path: Path
+) -> None:
+    """No fingerprint to verify against means the endpoint does not move."""
+    panel, tmp, config = ssh_installed["panel"], ssh_installed["tmp"], ssh_installed["config"]
+    bindir, _fp = _fake_keyscan(tmp_path)
+    env, _ = _ssh_heartbeat_env(tmp, bindir)
+    panel.desired = {"ssh": {"host": "new.example.com", "port": 9445, "username": "tunnelgate"}}
+    result = run([DASH, str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert uci_options(config)["ssh_host"] == "192.168.50.10"
+    assert "named no host key fingerprint" in result.stderr
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_heartbeat_ignores_an_unreachable_moved_ssh_endpoint(ssh_installed, tmp_path: Path) -> None:
+    """An unreachable host is not a mismatch; the stored endpoint stays."""
+    panel, tmp, config = ssh_installed["panel"], ssh_installed["tmp"], ssh_installed["config"]
+    bindir = tmp_path / "unreachable-bin"
+    bindir.mkdir()
+    scan = bindir / "ssh-keyscan"
+    scan.write_text("#!/bin/sh\nexit 1\n")
+    scan.chmod(0o755)
+    env, _ = _ssh_heartbeat_env(tmp, bindir)
+    panel.desired = {
+        "ssh": {
+            "host": "down.example.com",
+            "port": 9445,
+            "username": "tunnelgate",
+            "host_key_fingerprint": "SHA256:" + "A" * 43,
+        }
+    }
+    result = run([DASH, str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert uci_options(config)["ssh_host"] == "192.168.50.10"
+    assert "unreachable" in result.stderr
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_heartbeat_leaves_the_ssh_endpoint_alone_when_it_is_unchanged(
+    ssh_installed, tmp_path: Path
+) -> None:
+    """The normal case: desired.ssh equals UCI, so no keyscan, no write, no reconnect."""
+    panel, tmp, config = ssh_installed["panel"], ssh_installed["tmp"], ssh_installed["config"]
+    bindir = tmp_path / "no-scan-bin"
+    bindir.mkdir()
+    scan = bindir / "ssh-keyscan"
+    scan.write_text("#!/bin/sh\necho SSH_KEYSCAN_MUST_NOT_RUN >&2\nexit 1\n")
+    scan.chmod(0o755)
+    env, _ = _ssh_heartbeat_env(tmp, bindir)
+    panel.desired = {
+        "ssh": {
+            "host": "192.168.50.10",
+            "port": 22,
+            "username": "tunnelgate",
+            "host_key_fingerprint": "SHA256:" + "A" * 43,
+        }
+    }
+    result = run([DASH, str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SSH_KEYSCAN_MUST_NOT_RUN" not in result.stderr
+    assert uci_options(config)["ssh_host"] == "192.168.50.10"
+    assert "tunnel reconnect" not in result.stderr
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_heartbeat_rejects_a_malformed_ssh_endpoint(ssh_installed, tmp_path: Path) -> None:
+    """The response is untrusted input: a host starting with '-' or a non-numeric port is dropped."""
+    panel, tmp, config = ssh_installed["panel"], ssh_installed["tmp"], ssh_installed["config"]
+    env, _ = _ssh_heartbeat_env(tmp, None)
+    panel.desired = {
+        "ssh": {
+            "host": "-oProxyCommand=sh",
+            "port": 22,
+            "username": "tunnelgate",
+            "host_key_fingerprint": "SHA256:" + "A" * 43,
+        }
+    }
+    result = run([DASH, str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ignoring desired ssh host" in result.stderr
+    assert uci_options(config)["ssh_host"] == "192.168.50.10"
+
+    panel.desired = {
+        "ssh": {
+            "host": "new.example.com",
+            "port": "22; rm -rf /",
+            "username": "tunnelgate",
+            "host_key_fingerprint": "SHA256:" + "A" * 43,
+        }
+    }
+    result = run([DASH, str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "port is not a number" in result.stderr
+    assert uci_options(config)["ssh_host"] == "192.168.50.10"

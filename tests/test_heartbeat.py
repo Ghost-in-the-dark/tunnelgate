@@ -313,6 +313,34 @@ def test_heartbeat_returns_the_desired_heartbeat_url(api, client):
     assert desired["heartbeat_url"].endswith(f"/api/v1/routers/{installed['id']}/heartbeat")
 
 
+def test_heartbeat_carries_the_ssh_endpoint_the_exchange_gave(api, client):
+    """The heartbeat repeats the ssh endpoint so a router whose panel moved can follow it.
+
+    The exchange is the only place an installer looks at ssh; a router installed before the
+    panel moved never re-runs it, so the heartbeat's desired payload has to carry the same
+    endpoint (including the host key fingerprint the router verifies before moving).
+    """
+    installed = _install(api, client)
+    r = _beat(client, installed["id"], headers=_basic(installed["api_token"]))
+    assert r.status_code == 200, r.text
+    desired = r.json()["desired"]
+    assert desired["ssh"] == installed["ssh"]
+    assert desired["ssh"]["host_key_fingerprint"].startswith("SHA256:")
+
+
+def test_heartbeat_follows_a_changed_ssh_endpoint(api, client, settings):
+    """Change the endpoint in settings and the next heartbeat tells the router about it."""
+    installed = _install(api, client)
+    settings.public_url = "https://gate.example.com"
+    settings.ssh_host = "10.1.1.5"
+    settings.ssh_port = 9445
+    r = _beat(client, installed["id"], headers=_basic(installed["api_token"]))
+    assert r.status_code == 200, r.text
+    ssh = r.json()["desired"]["ssh"]
+    assert ssh["host"] == "10.1.1.5"
+    assert ssh["port"] == 9445
+
+
 def test_revoked_router_loses_heartbeat_access(api, admin_client, client, db):
     installed = _install(api, client)
     assert admin_client.delete(f"/api/v1/routers/{installed['id']}").status_code == 204

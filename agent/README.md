@@ -301,7 +301,7 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 
 ### Self-update (agent 1.1+)
 
-`agent/install.sh` defines `CLIENT_VERSION` (currently `1.2`); the heartbeat reports it on
+`agent/install.sh` defines `CLIENT_VERSION` (currently `1.3`); the heartbeat reports it on
 every loop. When the panel ships a newer agent it adds `desired.agent_update` (`version`,
 `url`, `sha256`) to the heartbeat response. The heartbeat then downloads a deterministic
 tar.gz from `POST /api/v1/routers/{id}/agent-update` (same API token, JSON body), checks the
@@ -313,3 +313,17 @@ running ssh loop keeps its tunnel, and the procd heartbeat loop re-executes the 
 its next 60 s tick. Any failure leaves the old agent in place and logs `agent update ...`.
 OpenWrt 18.06 cannot heartbeat (uclient-fetch has no `--post-file`), so it cannot self-update
 either; the agent also requires busybox `tar`, `gzip` and `sha256sum`.
+
+### Following a moved SSH endpoint (agent 1.3+)
+
+The heartbeat's `desired.ssh` names the `host`, `port`, `username`,
+`host_key_fingerprint` and `host_key_type` the panel currently hands out. `adopt_ssh_endpoint`
+does nothing when the stored UCI endpoint matches; otherwise it runs `ssh-keyscan` against the
+new host (ed25519, rsa, ecdsa in turn), accepts only a key whose fingerprint equals
+`host_key_fingerprint`, rewrites `tunnelgate.main.ssh_host`, `ssh_port` and `ssh_user`,
+replaces that host's line in `known_hosts` with the verified key, and signals `ssh-loop` (via
+`TG_LOOP_PIDFILE` or `pidof`, falling back to a log line) so procd respawns it. A wrong key,
+an unreachable host, a missing fingerprint or a malformed value leaves the config alone; the
+router never accepts an endpoint the panel cannot prove by fingerprint. `ssh-loop` now runs its
+`ssh` child in the background and waits on it, so SIGTERM reaches the trap and the old child is
+killed before the loop exits.

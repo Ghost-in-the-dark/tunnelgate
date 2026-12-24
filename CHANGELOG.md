@@ -6,7 +6,49 @@ All notable changes to TunnelGate are recorded here. The format follows
 
 Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
-does not require reinstalling every router.
+  does not require reinstalling every router.
+
+## [1.8.0] - 2026-12-24
+
+### Added
+
+- **The panel can move its SSH endpoint without reinstalling routers.** A router installed
+  before the panel moved kept dialling the old ssh address: its heartbeat still reached the new
+  panel (the heartbeat URL is adopted from `desired.heartbeat_url`), but the reverse tunnel never
+  came up, so LuCI and the console stayed unreachable while the router showed as connected. The
+  heartbeat response's `desired` payload now also carries `ssh`
+  (`host`, `port`, `username`, `host_key_fingerprint`, `host_key_type`), the same endpoint the
+  bootstrap exchange hands out, and the agent (`CLIENT_VERSION` `1.2` -> `1.3`, agents from 1.1
+  self-update) adopts it. Before writing anything it fetches the new host's keys with
+  `ssh-keyscan` and checks them against `host_key_fingerprint`; a wrong key, an unreachable
+  host, a missing fingerprint or a malformed value leaves the stored UCI endpoint untouched and
+  logs the reason. On a match it rewrites `tunnelgate.main.ssh_host`, `ssh_port` and `ssh_user`,
+  replaces that host's line in `known_hosts` with the verified key, and signals the running
+  `ssh-loop` so procd respawns it and dials the new endpoint at once. The unchanged endpoint is
+  a no-op (no keyscan, no write, no reconnect). `desired.ssh` follows `TUNNELGATE_SSH_HOST` /
+  `TUNNELGATE_SSH_PORT` / `TUNNELGATE_SSH_USER` and `TUNNELGATE_SSH_HOST_KEY_PATH` (the
+  fingerprint is `None` when the configured public key cannot be read, in which case the router
+  refuses to move).
+- **`ssh-loop` handles `SIGTERM` while connected.** It now runs `ssh` in the background and
+  waits on it, and the signal handler stops the child before exiting. Under dash/busybox ash a
+  trap only fires once the foreground child exits, so a connected loop used to ignore `SIGTERM`
+  and kept its old reverse forwards alive; that is what makes the panel-driven endpoint change
+  (and procd's restart) take effect immediately rather than after the next drop.
+
+### Changed
+
+- `docs/API.md` documents `desired.ssh` in the heartbeat response; `docs/INSTALL_SERVER.md`
+  "Moving the panel without re-installing routers" covers the SSH endpoint alongside
+  `heartbeat_url`; `docs/INSTALL_ROUTER.md` and `agent/README.md` describe agent 1.3
+  (`CLIENT_VERSION`), the fingerprint check and the reconnect; `docs/ARCHITECTURE.md`,
+  `docs/OPERATIONS.md` and `docs/SECURITY.md` note that `desired` also carries the SSH endpoint
+  (never `verify_tls`).
+
+**Upgrade note:** no database change. Existing 1.2 agents self-update to 1.3 on their next
+heartbeat; a router whose panel moved adopts the new SSH endpoint from the first heartbeat that
+answers with it, provided its old config can still reach the panel's API (heartbeat) and the
+new sshd's host key matches `TUNNELGATE_SSH_HOST_KEY_PATH`, and the panel's `TUNNELGATE_SSH_HOST`
+and `TUNNELGATE_SSH_PORT` name the endpoint routers should dial.
 
 ## [1.7.4] - 2026-12-19
 

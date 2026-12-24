@@ -135,7 +135,7 @@ open the router's own LuCI through the tunnel.
    (on 19.07 the exact package name is `libustream-wolfssl20150806`). The installer detects and
    names this case itself;
 3. posts `hostname`, `model`, `openwrt_version`, `mac`, `lan_ip`, `uptime_seconds`,
-   `client_version` (the agent version, currently `1.2`) and `bootstrap_token` to
+   `client_version` (the agent version, currently `1.3`) and `bootstrap_token` to
    `/api/v1/routers/bootstrap/exchange`. The token travels **in the
    JSON body and nowhere else** - it is never on a command line, because every local user can
    read `/proc/<pid>/cmdline`. On a stock router the body is also the only channel that works,
@@ -303,7 +303,7 @@ command in the panel and run it again - it reuses the same router row and the sa
 
 ### Give an existing router the passwordless LuCI agent
 
-The agent carries its version in `CLIENT_VERSION` (currently `1.2`) and reports it as
+The agent carries its version in `CLIENT_VERSION` (currently `1.3`) and reports it as
 `client_version` on every heartbeat. Each exchange and every heartbeat reports the router's
 host facts - `hostname`, `model`, `openwrt_version`, `mac`, `lan_ip` (the router's own LAN
 address, e.g. `192.168.50.150`), `uptime_seconds` and `client_version`; the exchange also
@@ -317,9 +317,33 @@ restarts the tunnel: `/usr/bin/ssh-loop` is replaced on disk and picked up on th
 reconnect, while the procd heartbeat loop re-executes the heartbeat script every 60 s. An
 installed agent older than 1.1 does not understand `desired.agent_update` and still needs one
 re-run of the installer (or a key rotation followed by the installer); every agent from 1.1 on
-upgrades itself, so a 1.1 agent pulls 1.2 on its next heartbeat and starts reporting
-`lan_ip`. Agents on OpenWrt 18.06 cannot self-update, because its uclient-fetch has no
+upgrades itself, so a 1.2 agent pulls 1.3 on its next heartbeat and starts following
+`desired.ssh`. Agents on OpenWrt 18.06 cannot self-update, because its uclient-fetch has no
 `--post-file` (and therefore no heartbeat either).
+
+### The panel moved its SSH endpoint
+
+An installed router's reverse tunnel dials the `ssh_host` / `ssh_port` / `ssh_user` written to
+UCI at install time. If the panel's sshd moves (new address or new port), the router's heartbeat
+still reaches the new panel, but the tunnel would keep dialling the old address until someone
+re-runs the installer. The heartbeat response's `desired.ssh` carries the endpoint the panel now
+hands out (`host`, `port`, `username`, `host_key_fingerprint`, `host_key_type`), and an agent
+from 1.3 on (CLIENT_VERSION 1.3) adopts it:
+
+* when `desired.ssh` equals the stored endpoint, nothing happens - no scan, no write, no
+  reconnect;
+* otherwise the agent runs `ssh-keyscan` against the new host and only continues when an offered
+  key's fingerprint matches `host_key_fingerprint`. A wrong key, an unreachable host, a missing
+  fingerprint or a malformed host/port/user leaves the stored endpoint untouched and logs the
+  reason (`desired ssh endpoint ...`);
+* on a match it rewrites `tunnelgate.main.ssh_host`, `ssh_port` and `ssh_user`, replaces that
+  host's line in `known_hosts` with the verified key, and signals the running `ssh-loop` (procd
+  respawns it), so the tunnel reconnects to the new endpoint within seconds.
+
+The panel builds `desired.ssh` from `TUNNELGATE_SSH_HOST` (or the public origin when it is
+loopback), `TUNNELGATE_SSH_PORT`, `TUNNELGATE_SSH_USER` and `TUNNELGATE_SSH_HOST_KEY_PATH`. If the
+panel cannot read the configured host key the fingerprint is `null` and routers refuse to move
+until it can. The heartbeat's `desired` payload never carries `verify_tls`.
 
 For passwordless LuCI, the agent (1.1+) mints an rpcd session on the router and reports it as a
 32-hex `luci_session`; the panel stores it, and opening LuCI as `admin` or `operator` goes
@@ -346,7 +370,8 @@ reboot.
 | tunnel up, panel says **offline** | LuCI down or wrong `router_http_port` | `/etc/init.d/uhttpd status` |
 | panel 502 on the LuCI URL | listener up, LuCI dead | start `uhttpd`, `logread | grep uhttpd` |
 | console connects then closes | dropbear not running, or key serial not consumed yet | `logread -e tunnelgate | grep console` |
-| LuCI still asks for its own password as admin/operator | the router's agent predates agent 1.1 (it self-updates within ~2 minutes once it reports `client_version` 1.1 and the panel ships a newer agent), or rpcd/ubus is unavailable so the agent sent no `luci_session` | check `client_version` on the router page is `1.2` and `tunnelgate.main.client_version` in UCI; check `ubus call session get '{"ubus_rpc_session":"..."}'` works and `rpcd` is running; agents older than 1.1 need one installer re-run; `viewer` accounts always get the LuCI password prompt |
+| LuCI still asks for its own password as admin/operator | the router's agent predates agent 1.1 (it self-updates within ~2 minutes once it reports `client_version` 1.1 and the panel ships a newer agent), or rpcd/ubus is unavailable so the agent sent no `luci_session` | check `client_version` on the router page is `1.3` and `tunnelgate.main.client_version` in UCI; check `ubus call session get '{"ubus_rpc_session":"..."}'` works and `rpcd` is running; agents older than 1.1 need one installer re-run; `viewer` accounts always get the LuCI password prompt |
+| The router heartbeats but LuCI and the console are unreachable | its tunnel dials an ssh endpoint that is no longer the panel's; the heartbeat keeps working while the reverse tunnel does not | check `ssh-loop` on the router (`logread -e ssh-loop`), `tunnelgate.main.ssh_host` / `ssh_port` in UCI, and `TUNNELGATE_SSH_HOST` / `TUNNELGATE_SSH_PORT` on the panel; agent 1.3+ adopts `desired.ssh` after verifying the host key - if it logs `desired ssh endpoint ... host key could not be verified` or `unreachable`, check `TUNNELGATE_SSH_HOST_KEY_PATH` and that the new sshd is reachable from the router, then re-run the installer |
 
 ### The router dials its own WAN address
 

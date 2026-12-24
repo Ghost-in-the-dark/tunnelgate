@@ -87,7 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/s
 
 # upgrade an existing panel (backs up, stages, verifies, rolls back on failure)
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.7.4
+  | sudo sh -s -- --ref v1.8.0
 
 # docker
 docker compose up -d

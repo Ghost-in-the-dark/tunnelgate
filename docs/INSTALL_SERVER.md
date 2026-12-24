@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.7.4/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.7.4
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.8.0/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.8.0
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -1003,10 +1003,24 @@ Then:
    cannot reach the panel cannot learn the new address either - that is the one real
    out-of-band case, and the answer is to re-run the installer on that device.
 
+The **SSH endpoint** moves the same way. `desired.ssh` carries `host`, `port`, `username`,
+`host_key_fingerprint` and `host_key_type`, built from `TUNNELGATE_SSH_HOST` (which falls back to
+the public origin when it is loopback), `TUNNELGATE_SSH_PORT` and `TUNNELGATE_SSH_USER`; the
+fingerprint is read from `TUNNELGATE_SSH_HOST_KEY_PATH`. A router whose UCI still names the old
+sshd is told the new one on its next heartbeat. Before it writes anything it runs `ssh-keyscan`
+against the new host and accepts it only when a key matches `host_key_fingerprint`; it then
+rewrites `tunnelgate.main.ssh_host`, `ssh_port` and `ssh_user`, replaces that host's line in
+`known_hosts` and signals `ssh-loop` so procd respawns it and dials the new endpoint. If the key
+does not match, the host does not answer, or the fingerprint is absent, the endpoint is left
+alone and the reason is logged - re-run the installer on that router. The heartbeat itself must
+already reach the panel for any of this to happen; a router that cannot reach the panel at all
+still needs the installer.
+
 The endpoint row also carries `verify_tls`, the policy a router applies to the panel's
 certificate. It moves with the address but **not** through the heartbeat: `desired` carries the
-address only, so turning verification off (or back on) affects install commands and installer
-re-runs, never a device that is already in the field. Set it per router with
+address, the SSH endpoint and agent update metadata, never `verify_tls`, so turning verification
+off (or back on) affects install commands and installer re-runs, never a device that is already
+in the field. Set it per router with
 `uci set tunnelgate.main.tls_verify=0` plus `/etc/init.d/tunnelgate restart`, or re-run the
 installer there. See `docs/SECURITY.md`, "When to turn certificate verification off", before
 using it anywhere a router reaches the panel across a network you do not control.
@@ -1353,7 +1367,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.7.4
+  | sudo sh -s -- --ref v1.8.0
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1390,7 +1404,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.7.4
+git fetch --tags && git checkout v1.8.0
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

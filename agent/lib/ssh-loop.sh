@@ -28,6 +28,7 @@ umask 077
 # it and have root truncate or append to a file of their choosing. The cost of closing that is
 # one mktemp -d per reconnect.
 TMP_DIR=""
+SSH_PID=""
 
 make_tmp_dir() {
     [ -n "$TMP_DIR" ] && return 0
@@ -46,6 +47,12 @@ cleanup() {
 # procd stops this process with SIGTERM: without a handler the trap on EXIT still fires under
 # dash/busybox ash, but an explicit handler makes the intent readable.
 on_signal() {
+    # The ssh child must not survive the loop: procd stops this process to restart the
+    # tunnel (agent self-update, an endpoint change from the panel), and an orphaned ssh
+    # would keep the old reverse forwards alive against a stale config.
+    if [ -n "$SSH_PID" ]; then
+        kill "$SSH_PID" 2>/dev/null
+    fi
     cleanup
     trap - EXIT INT TERM
     exit 143
@@ -158,12 +165,19 @@ while :; do
 
     set -- "$@" "$ssh_user@$ssh_host"
 
+    # Run ssh in the background and wait for it: under dash/busybox ash a signal sent to the
+    # loop is delivered only when the foreground child exits, so a connected tunnel would
+    # ignore SIGTERM (and a panel-driven endpoint change would not reconnect) for as long as
+    # the session lives. wait(1) is interruptible by a trap.
     if [ -n "$stderr_file" ]; then
-        "$@" 2>"$stderr_file"
+        "$@" 2>"$stderr_file" &
     else
-        "$@" 2>/dev/null
+        "$@" 2>/dev/null &
     fi
+    SSH_PID=$!
+    wait "$SSH_PID"
     rc=$?
+    SSH_PID=""
 
     # ssh(1) diagnostics (host key mismatch, "remote port forwarding failed", DNS errors) are
     # the only useful text and contain no key material - forward them to syslog ourselves,
@@ -174,5 +188,8 @@ while :; do
     rm -f "$stderr_file"
 
     log "ssh exited rc=$rc, reconnecting in ${RETRY_SECONDS}s"
-    sleep "$RETRY_SECONDS"
+    sleep "$RETRY_SECONDS" &
+    SSH_PID=$!
+    wait "$SSH_PID"
+    SSH_PID=""
 done

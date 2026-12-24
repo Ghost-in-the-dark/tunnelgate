@@ -167,7 +167,7 @@ def _throttle(ip: str, scope: str) -> None:
     EXCHANGE_LIMITER.hit(f"{scope}:{ip}")
 
 
-def _ssh_endpoint(settings) -> SshEndpoint:
+def ssh_endpoint(settings) -> SshEndpoint:
     """The panel SSH coordinates, plus the host key fingerprint the router must pin.
 
     The fingerprint is read from the configured host key file. When it is unreadable the field
@@ -298,7 +298,7 @@ async def exchange(
         router_id=router_row.id,
         router_name=router_row.name,
         slug=router_row.slug,
-        ssh=_ssh_endpoint(settings),
+        ssh=ssh_endpoint(settings),
         tunnel=TunnelSpec(
             remote_port=int(router_row.remote_port or 0),
             # The address the ROUTER may open its listener on, which is the panel's tunnel

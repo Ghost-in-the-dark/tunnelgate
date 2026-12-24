@@ -36,7 +36,13 @@ from ..models import (
 from ..schemas import HeartbeatIn, HeartbeatOut, iso
 from ..services import agent_bundle, agent_endpoint
 from ..services import keys as keys_service
-from .bootstrap import json_object, token_from_request, validated_fields, with_challenge
+from .bootstrap import (
+    json_object,
+    ssh_endpoint,
+    token_from_request,
+    validated_fields,
+    with_challenge,
+)
 
 log = logging.getLogger(__name__)
 
@@ -173,6 +179,13 @@ async def heartbeat(
     # panel (new hostname, TLS in front, another port) cannot re-run the installer on devices
     # that are already in the field - and without it they would silently rot on the old address.
     desired = {"heartbeat_url": _heartbeat_url(item, db, settings)}
+    # The SSH endpoint the router's tunnel should dial, with the host key fingerprint it must
+    # pin before accepting it. The bootstrap exchange hands the same object to a new install;
+    # repeating it here is what lets an ALREADY-installed router follow a panel move whose
+    # sshd address changed (the heartbeat_url alone does not move the tunnel). The agent
+    # verifies the fingerprint against the host it reaches before rewriting its UCI config,
+    # so a wrong endpoint is refused rather than pinned. Older agents ignore the key.
+    desired["ssh"] = ssh_endpoint(settings).model_dump()
     shipped = agent_bundle.shipped_agent_version()
     if shipped is not None and agent_bundle.needs_update(item.client_version, shipped):
         # A router that reports an older agent pulls the current one on its next loop. The

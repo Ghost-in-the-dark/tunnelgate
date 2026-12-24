@@ -522,7 +522,11 @@ id is never echoed in the response.
 ```json
 {"ok": true, "status": "online", "server_time": "...", "tunnel_present": true,
  "desired": {"heartbeat_url": "https://panel.example.com/api/v1/routers/9f3c.../heartbeat",
-             "agent_update": {"version": "1.2",
+             "ssh": {"host": "panel.example.com", "port": 22,
+                     "username": "tunnelgate",
+                     "host_key_fingerprint": "SHA256:...",
+                     "host_key_type": "ssh-ed25519"},
+             "agent_update": {"version": "1.3",
                               "url": "https://panel.example.com/api/v1/routers/9f3c.../agent-update",
                               "sha256": "<64 hex>"}},
  "console": {"serial": 1, "user": "root",
@@ -540,6 +544,18 @@ stored, and when the two differ and the new value starts with `http://` or `http
 repeated on every heartbeat, so a router that missed a beat still converges, and a value that is
 not an http(s) URL is ignored with a log line rather than written. See
 `docs/INSTALL_SERVER.md`, "Moving the panel without re-installing routers".
+
+`desired.ssh` repeats the SSH endpoint the bootstrap exchange handed out: `host`, `port`,
+`username`, `host_key_fingerprint` (the host's ed25519 public-key fingerprint, or `null` when
+the panel cannot read `TUNNELGATE_SSH_HOST_KEY_PATH`) and `host_key_type`. It is built from
+`TUNNELGATE_SSH_HOST` (falling back to the public origin when that is loopback; see
+`docs/INSTALL_SERVER.md`), `TUNNELGATE_SSH_PORT` and `TUNNELGATE_SSH_USER`, so moving a panel's
+sshd also reaches routers that are already installed. The agent (1.3+) compares it with its UCI
+`ssh_host` / `ssh_port` / `ssh_user`; when they differ it scans the new host with `ssh-keyscan`
+and only accepts a key whose fingerprint matches `host_key_fingerprint`. On a match it rewrites
+the three UCI options, replaces that host's line in `known_hosts` with the verified key and
+signals the running `ssh-loop` so procd respawns it. A wrong key, an unreachable host, a missing
+fingerprint or a malformed value leaves the stored endpoint untouched and logs the reason.
 
 `desired.agent_update` is present while the router reports a `client_version` older than the
 agent this panel ships (`version`, `url`, `sha256` of the bundle). The agent downloads the
@@ -837,7 +853,7 @@ router dials. It is deliberately not the same value as `TUNNELGATE_PANEL_URL`.
 | Value | Answers | Used by |
 |---|---|---|
 | `panel_url` (`TUNNELGATE_PANEL_URL`) | where the panel listens for **its own** proxy - the `proxy_pass` target, usually `http://127.0.0.1:8080` | the nginx/Caddy route renderer, login redirects |
-| agent endpoint | where a **router** dials the panel - `https://panel.example.com` | install command, script body, bootstrap exchange `heartbeat_url`, heartbeat `desired.heartbeat_url` |
+| agent endpoint | where a **router** dials the panel - `https://panel.example.com` | install command, script body, bootstrap exchange `heartbeat_url` and `ssh`, heartbeat `desired.heartbeat_url` and `desired.ssh` |
 
 On a flat install they are the same string and nothing needs to be set. They must differ as soon
 as a TLS terminator, a cloud load balancer or a non-default port sits in front of the panel: the
@@ -921,7 +937,7 @@ See `docs/INSTALL_SERVER.md`, "Moving the panel without re-installing routers".
 The flag changes nothing about the address: the next `POST /api/v1/routers` renders a command
 that fetches with `-k` / `--no-check-certificate` instead of verifying. It reaches **new**
 installs only - a router that is already installed keeps the policy in its own UCI option, since
-the heartbeat's `desired` payload carries the heartbeat address and the agent update bundle metadata (never the TLS flag)
+the heartbeat's `desired` payload carries the heartbeat address, the SSH endpoint and the agent update bundle metadata (never the TLS flag)
 (see [Heartbeat](#heartbeat-router-facing)).
 
 Audit: `settings.agent_endpoint.save`, `detail: {agent_url, verify_tls}`.
@@ -998,7 +1014,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.7.4",
+"version": "1.8.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

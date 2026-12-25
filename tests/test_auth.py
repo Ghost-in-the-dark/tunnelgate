@@ -287,12 +287,7 @@ def test_remember_false_returns_the_session_to_the_default_ttl(admin_client, set
 def test_remember_writes_an_audit_row(admin_client, db):
     r = admin_client.post("/api/auth/remember", json={"remember": True})
     assert r.status_code == 200, r.text
-    rows = (
-        db.query(AuditLog)
-        .filter_by(action="auth.remember")
-        .order_by(AuditLog.id.desc())
-        .all()
-    )
+    rows = db.query(AuditLog).filter_by(action="auth.remember").order_by(AuditLog.id.desc()).all()
     assert rows
     assert rows[0].detail is not None
     assert '"remember": true' in rows[0].detail

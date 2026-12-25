@@ -107,9 +107,8 @@ python -c "from app.main import app; print(app.title)"
 TUNNELGATE_ENV=test TUNNELGATE_SECRET_KEY=ci-test-secret-key pytest -q --tb=short
 ```
 
-The `ruff check` line tries `app tests agent_runner` first and falls back to `app tests`; on this
-tree only `app tests` exists. Run the suite yourself with `.venv/bin/python -m pytest -q` - it is
-fast because each test gets a temp database.
+Run the suite yourself with `.venv/bin/python -m pytest -q` - it is fast because each test gets a
+temp database.
 
 **frontend (typecheck + build)** - Node 22, working directory `web`:
 `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, then `test -f dist/index.html` so a

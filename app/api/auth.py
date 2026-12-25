@@ -361,9 +361,7 @@ async def remember(
     session that was extended earlier back on the default TTL.
     """
     minutes = int(
-        settings.remember_session_ttl_minutes
-        if payload.remember
-        else settings.session_ttl_minutes
+        settings.remember_session_ttl_minutes if payload.remember else settings.session_ttl_minutes
     )
     session.expires_at = utcnow() + timedelta(minutes=minutes)
     audit_record(

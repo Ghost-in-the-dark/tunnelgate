@@ -36,7 +36,7 @@ jobs:
 
       - name: Ruff (lint + format check)
         run: |
-          ruff check app tests agent_runner 2>/dev/null || ruff check app tests
+          ruff check app tests
           ruff format --check app tests
 
       - name: App imports cleanly

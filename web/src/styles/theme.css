@@ -65,6 +65,7 @@
     @apply bg-bg text-text antialiased;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     margin: 0;
+    overscroll-behavior: none;
   }
 
   /* One visible focus ring everywhere, never removed. */
@@ -142,4 +143,10 @@
   .tg-skip-link:focus {
     @apply not-sr-only fixed left-3 top-3 z-50;
   }
+}
+
+/* On-screen terminal keys and the xterm textarea share a phone keyboard. */
+.console-pane .xterm .xterm-helper-textarea {
+  /* 16px stops iOS Safari from zooming the whole page when the terminal focuses. */
+  font-size: 16px;
 }

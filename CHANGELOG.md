@@ -8,6 +8,37 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.10.0] - 2026-12-25
+
+### Added
+
+- **The web console is usable on a phone.** A touch keyboard has no Ctrl, Alt, Esc, Tab
+  or arrow keys, so an open shell now gets an on-screen **phone key bar** under the
+  terminal: sticky **Ctrl** / **Alt** (toggle, apply to the next key and reset),
+  **Esc**, **Tab**, the four arrows, **Home/End**, **PgUp/PgDn**, **Shift+Tab**,
+  **Enter**, **Backspace**, one-tap **^C / ^D / ^Z / ^L**, and a symbol row
+  (`| ~ / - $ & > \`). The keys send the same bytes xterm sends, including the
+  application-cursor-keys form when a full-screen program enables it, and tapping a
+  key keeps focus in the terminal so the soft keyboard stays open. Implemented in
+  `web/src/lib/consoleKeys.ts` (pure, tested) and `web/src/components/ConsoleKeyBar.tsx`.
+
+### Changed
+
+- **Mobile layout.** Below 768 px the primary navigation becomes a fixed 56 px bottom
+  bar, the app root uses `100dvh` so the terminal fills the phone screen, toasts move
+  clear of the bottom bar, and the console's page/session list tighten up (shorter
+  horizontally scrolling session table, hidden idle-limit hint, 12 px terminal with
+  1.3 line height). The xterm textarea is 16 px so iOS Safari does not zoom the page
+  when the terminal takes focus. Desktop layout is unchanged; the key bar collapses to
+  a single row above the terminal footer.
+- `docs/UI.md` (§5.5) and `docs/README.md` describe the key bar and the small-screen
+  layout; the version pins in the install documents now name v1.10.0.
+
+### Upgrade notes
+
+Frontend-only; no database, setting or router change. Existing agents keep working
+unchanged. Rebuild `web/dist` or re-run the updater as usual.
+
 ## [1.9.0] - 2026-12-25
 
 ### Added

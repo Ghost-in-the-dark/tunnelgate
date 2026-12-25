@@ -63,7 +63,7 @@ export function AppShell() {
   const visibleNav = NAV.filter((n) => !n.adminOnly || user?.role === 'admin')
 
   return (
-    <div className="flex h-full min-h-0 bg-bg">
+    <div className="flex h-dvh min-h-0 bg-bg max-md:pb-14">
       <a href="#main" className="tg-skip-link">
         Skip to content
       </a>
@@ -71,9 +71,9 @@ export function AppShell() {
       {/* ---------------------------------------------------------- icon rail */}
       <nav
         aria-label="Primary"
-        className="flex w-14 shrink-0 flex-col items-center gap-1 border-r border-border bg-surface/60 py-3"
+        className="flex w-14 shrink-0 flex-col items-center gap-1 border-r border-border bg-surface/60 py-3 max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:h-14 max-md:w-auto max-md:flex-row max-md:justify-around max-md:border-r-0 max-md:border-t max-md:bg-surface/95 max-md:py-0 max-md:backdrop-blur"
       >
-        <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-accent-gradient shadow-sm">
+        <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-accent-gradient shadow-sm max-md:hidden">
           <Icon name="activity" size={18} className="text-white" />
         </div>
 
@@ -85,7 +85,7 @@ export function AppShell() {
             aria-label={entry.label}
             className={({ isActive }) =>
               cn(
-                'group relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors',
+                'group relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors max-md:h-11 max-md:w-11',
                 isActive
                   ? 'bg-accent/12 text-accent'
                   : 'text-muted hover:bg-surface-2 hover:text-text',
@@ -104,7 +104,7 @@ export function AppShell() {
                 {/* Tooltip on hover/focus: the rail is icon-only to save width. */}
                 <span
                   role="tooltip"
-                  className="pointer-events-none absolute left-full z-40 ml-2 hidden whitespace-nowrap rounded border border-border bg-surface px-2 py-1 text-2xs text-text shadow-pop group-hover:block group-focus-visible:block"
+                  className="pointer-events-none absolute left-full z-40 ml-2 hidden whitespace-nowrap rounded border border-border bg-surface px-2 py-1 text-2xs text-text shadow-pop group-hover:block group-focus-visible:block max-md:hidden"
                 >
                   {entry.label}
                 </span>
@@ -113,14 +113,14 @@ export function AppShell() {
           </NavLink>
         ))}
 
-        <div className="mt-auto" ref={menuRef}>
+        <div className="mt-auto max-md:ml-auto max-md:mt-0" ref={menuRef}>
           <button
             type="button"
             onClick={() => setUserMenu((v) => !v)}
             aria-haspopup="menu"
             aria-expanded={userMenu}
             aria-label={`Account menu for ${user?.username ?? 'user'}`}
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-border-strong bg-surface-3 text-xs font-semibold uppercase text-text transition-colors hover:border-accent/60"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-border-strong bg-surface-3 text-xs font-semibold uppercase text-text transition-colors hover:border-accent/60 max-md:h-10 max-md:w-10"
           >
             {(user?.display_name ?? user?.username ?? '?').slice(0, 2)}
           </button>
@@ -128,7 +128,7 @@ export function AppShell() {
           {userMenu ? (
             <div
               role="menu"
-              className="absolute bottom-14 left-14 z-50 w-56 animate-pop-in rounded border border-border bg-surface p-1 shadow-pop"
+              className="absolute bottom-14 left-14 z-50 w-56 animate-pop-in rounded border border-border bg-surface p-1 shadow-pop max-md:bottom-16 max-md:left-auto max-md:right-2"
             >
               <div className="border-b border-border px-2 py-2">
                 <div className="truncate text-xs font-medium text-text">
@@ -210,7 +210,7 @@ export function TopBar({
   }, [onSearchChange])
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-4 border-b border-border bg-surface/40 px-4">
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface/40 px-2 md:h-14 md:gap-4 md:px-4">
       <div className="relative min-w-0 max-w-md flex-1">
         <Icon
           name="search"
@@ -231,7 +231,7 @@ export function TopBar({
           <kbd className="tg-kbd">/</kbd>
         </span>
       </div>
-      <div className="ml-auto flex items-center gap-4">{children}</div>
+      <div className="ml-auto flex shrink-0 items-center gap-2 md:gap-4">{children}</div>
     </header>
   )
 }

@@ -10,9 +10,17 @@ import type { ConsoleInfo, ConsoleSession } from '../lib/types'
 import { useAuth, useCountdown } from '../lib/hooks'
 import { cn } from '../lib/cn'
 import { absoluteTime, bytes, clockDuration, relativeTime } from '../lib/format'
+import {
+  NO_MODIFIERS,
+  applyModifiersToText,
+  keySequence,
+  toggleModifier,
+} from '../lib/consoleKeys'
+import type { ActiveModifiers, KeySpec } from '../lib/consoleKeys'
 import { TopBar } from '../components/AppShell'
 import { StatusPill, pillStateFor } from '../components/Badge'
 import { Button } from '../components/Button'
+import { ConsoleKeyBar } from '../components/ConsoleKeyBar'
 import { Icon } from '../components/Icon'
 import type { IconName } from '../components/Icon'
 import { ConfirmDialog } from '../components/Modal'
@@ -284,12 +292,16 @@ function ConsoleTerminal({
   const fitRef = useRef<FitAddon | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const closingRef = useRef(false)
+  const dataDisposableRef = useRef<{ dispose(): void } | null>(null)
 
   const [state, setState] = useState<LinkState>('idle')
   const [error, setError] = useState<string | null>(null)
   const [expiry, setExpiry] = useState<string | null>(null)
   const [startedAt, setStartedAt] = useState<number | null>(null)
   const [sessionEnd, setSessionEnd] = useState<string | null>(null)
+  // Sticky Ctrl/Alt for the on-screen key bar: a phone keyboard has neither.
+  const [mods, setMods] = useState<ActiveModifiers>(NO_MODIFIERS)
+  const modsRef = useRef<ActiveModifiers>(NO_MODIFIERS)
 
   const { secondsLeft: ticketLeft } = useCountdown(expiry)
   const ticketExpired = expiry !== null && ticketLeft !== null && ticketLeft <= 0
@@ -298,13 +310,14 @@ function ConsoleTerminal({
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
+    const narrow = window.matchMedia('(max-width: 640px)').matches
     const term = new Terminal({
       cursorBlink: true,
       convertEol: false,
       fontFamily:
         'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
-      fontSize: 13,
-      lineHeight: 1.35,
+      fontSize: narrow ? 12 : 13,
+      lineHeight: narrow ? 1.3 : 1.35,
       scrollback: 5000,
       theme: terminalTheme(),
       allowProposedApi: true,
@@ -348,6 +361,7 @@ function ConsoleTerminal({
       term.dispose()
       termRef.current = null
       fitRef.current = null
+      dataDisposableRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -365,6 +379,8 @@ function ConsoleTerminal({
 
   const disconnect = useCallback((label: string) => {
     closingRef.current = true
+    modsRef.current = NO_MODIFIERS
+    setMods(NO_MODIFIERS)
     try {
       wsRef.current?.close()
     } catch {
@@ -482,12 +498,38 @@ function ConsoleTerminal({
       }
     }
 
-    term.onData((chunk: string) => {
+    dataDisposableRef.current?.dispose()
+    dataDisposableRef.current = term.onData((chunk: string) => {
       const socket = wsRef.current
       if (!socket || socket.readyState !== WebSocket.OPEN) return
-      socket.send(new TextEncoder().encode(chunk))
+      const applied = applyModifiersToText(chunk, modsRef.current)
+      if (applied.consumed) {
+        modsRef.current = NO_MODIFIERS
+        setMods(NO_MODIFIERS)
+      }
+      socket.send(new TextEncoder().encode(applied.data))
     })
   }, [routerId, sendResize, onDisconnectToast])
+
+  const toggleMod = useCallback((which: 'ctrl' | 'alt') => {
+    setMods((prev) => {
+      const next = toggleModifier(prev, which)
+      modsRef.current = next
+      return next
+    })
+  }, [])
+
+  const tapKey = useCallback((spec: KeySpec) => {
+    const term = termRef.current
+    if (!term) return
+    const socket = wsRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) return
+    const seq = keySequence(spec, modsRef.current, term.modes.applicationCursorKeysMode)
+    socket.send(new TextEncoder().encode(seq))
+    modsRef.current = NO_MODIFIERS
+    setMods(NO_MODIFIERS)
+    term.focus()
+  }, [])
 
   const elapsed = useElapsed(startedAt)
   const maxSeconds = info.max_session_seconds
@@ -500,8 +542,8 @@ function ConsoleTerminal({
   const copy = STATE_COPY[state]
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-2 p-2 md:p-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1.5 md:px-2.5">
         <span className="flex items-center gap-1.5">
           <span aria-hidden="true" className={cn('h-1.5 w-1.5 rounded-full', copy.dot)} />
           <span className={cn('text-2xs font-medium', copy.tone)}>{copy.label}</span>
@@ -538,7 +580,12 @@ function ConsoleTerminal({
               <Button size="sm" variant="secondary" icon="copy" onClick={() => termRef.current?.selectAll()}>
                 Select all
               </Button>
-              <Button size="sm" variant="danger" icon="x" onClick={() => disconnect('connection closed by you')}>
+              <Button
+                size="sm"
+                variant="danger"
+                icon="x"
+                onClick={() => disconnect('connection closed by you')}
+              >
                 Disconnect
               </Button>
             </>
@@ -568,11 +615,8 @@ function ConsoleTerminal({
         </InlineAlert>
       ) : null}
 
-      <div
-        className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-bg"
-        style={{ minHeight: '18rem' }}
-      >
-        <div ref={hostRef} className="h-full w-full pl-2 pt-2" />
+      <div className="console-pane relative min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-bg">
+        <div ref={hostRef} className="h-full w-full pl-1.5 pt-1.5 md:pl-2 md:pt-2" />
         {state === 'idle' ? (
           <div className="pointer-events-none absolute inset-0 flex items-end justify-center pb-6">
             <span className="pointer-events-auto rounded-full border border-border bg-surface/90 px-3 py-1 text-3xs text-muted backdrop-blur">
@@ -589,7 +633,11 @@ function ConsoleTerminal({
         ) : null}
       </div>
 
-      <p className="px-1 text-3xs leading-relaxed text-faint">
+      {state === 'open' ? (
+        <ConsoleKeyBar mods={mods} onToggle={toggleMod} onKey={tapKey} />
+      ) : null}
+
+      <p className="hidden px-1 text-3xs leading-relaxed text-faint sm:block">
         Idle sessions close after {info.idle_timeout_seconds > 0 ? clockDuration(info.idle_timeout_seconds) : 'never'};
         hard limit {clockDuration(maxSeconds)}. The connection travels panel → reverse tunnel → dropbear
         on the router, and the session row records who opened it and from where.
@@ -665,7 +713,7 @@ function RecentSessions({
   }
 
   return (
-    <section className="max-h-56 shrink-0 overflow-y-auto border-t border-border bg-surface/30">
+    <section className="max-h-32 shrink-0 overflow-y-auto border-t border-border bg-surface/30 md:max-h-56">
       <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-surface/90 px-3.5 py-1.5 backdrop-blur">
         <h2 className="text-2xs font-medium uppercase tracking-wide text-muted">
           Console sessions ({sessions.length})
@@ -680,6 +728,7 @@ function RecentSessions({
           </button>
         ) : null}
       </div>
+      <div className="relative overflow-x-auto">
       <table className="w-full text-left">
         <thead>
           <tr className="text-3xs uppercase tracking-wide text-faint">
@@ -740,6 +789,7 @@ function RecentSessions({
           ))}
         </tbody>
       </table>
+      </div>
 
       <ConfirmDialog
         open={killing !== null}

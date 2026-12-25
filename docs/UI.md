@@ -189,6 +189,19 @@ of the UI so it follows the theme.
   the reason in the toolbar, not in the terminal.
 - **Toolbar:** state dot, session clock, time left before the hard limit, ticket
   countdown, Disconnect / Reconnect.
+- **Phone key bar.** A touch keyboard has no Ctrl, Alt, Esc, Tab or arrows, so while
+  a shell is open the console adds an on-screen key bar under the terminal: sticky
+  **Ctrl** and **Alt** (toggle, apply to the next key and reset), **Esc**, **Tab**,
+  the four arrows, **Home/End**, **PgUp/PgDn**, **Shift+Tab**, **Enter**,
+  **Backspace**, one-tap **^C / ^D / ^Z / ^L**, and a symbol row (`| ~ / - $ & > \`).
+  Keys send the same bytes xterm would send, including the application-cursor-keys
+  form when a full-screen program asks for it. The buttons keep focus in the
+  terminal, so the phone keyboard stays open while you tap them.
+- **On a small screen** the shell navigation moves to a 56 px bottom bar, the
+  console gets the full viewport height (`100dvh`), the sessions list is shorter
+  and scrolls horizontally, and the terminal textarea is 16 px so iOS does not
+  zoom the page when the terminal takes focus. The key bar wraps instead of
+  scrolling off screen.
 - **Session log** below the terminal: user, source address, start, duration,
   bytes in/out, close reason. Admins get a **Kill** action on every row that has
   no close reason yet; it asks first, then closes the session server-side, which

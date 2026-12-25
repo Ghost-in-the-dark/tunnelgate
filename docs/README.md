@@ -153,6 +153,7 @@ delivered by heartbeat and revocable by rotation.
 | Capability | What it does |
 |---|---|
 | **Browser console into any router** | xterm.js over a WebSocket to a panel-side SSH client that travels down the same reverse tunnel. The router needs no inbound port for it either. |
+| **Console on a phone** | A key bar under the terminal supplies what a touch keyboard lacks: sticky Ctrl/Alt, Esc, Tab, arrows, Home/End, PgUp/PgDn, Enter, Backspace and common Ctrl shortcuts. The panel's navigation becomes a bottom bar below 768 px and the terminal uses the full viewport height. |
 | **The console host key is pinned** | Pinned on first use, then verified on every handshake: a replaced or reflashed device is refused with a message naming the remedy instead of silently accepting a new key. An admin clears the pin explicitly, after verifying the device out of band. |
 | **Force-close a session** | Any live console can be terminated from the UI, with the reason recorded in the audit log. |
 
@@ -260,7 +261,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.9.0
+  | sudo sh -s -- --ref v1.10.0
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes

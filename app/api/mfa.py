@@ -118,7 +118,11 @@ def _complete_login(db, user: User, request: Request, response: Response, settin
     db.commit()
     _set_cookie(response, plaintext, settings, request)
     _set_csrf_cookie(response, session.csrf_token, settings, request)
-    return SessionOut(user=UserOut.model_validate(user), expires_at=iso(session.expires_at))
+    return SessionOut(
+        user=UserOut.model_validate(user),
+        expires_at=iso(session.expires_at),
+        remember_ttl_minutes=int(settings.remember_session_ttl_minutes),
+    )
 
 
 def _require_password(payload: PasswordConfirmIn, user: User) -> None:

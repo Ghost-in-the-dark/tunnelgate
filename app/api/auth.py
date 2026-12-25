@@ -26,6 +26,7 @@ from ..schemas import (
     ChangePasswordRequest,
     LoginRequest,
     MfaRequiredOut,
+    RememberIn,
     SessionOut,
     UserOut,
     iso,
@@ -83,8 +84,11 @@ def _cookie_secure(request: Request, settings) -> bool:
     return forwarded.request_scheme(request, settings) == "https"
 
 
-def _set_cookie(response: Response, token: str, settings, request: Request) -> None:
-    max_age = int(settings.session_ttl_minutes) * 60
+def _set_cookie(
+    response: Response, token: str, settings, request: Request, ttl_minutes: int | None = None
+) -> None:
+    minutes = int(settings.session_ttl_minutes if ttl_minutes is None else ttl_minutes)
+    max_age = minutes * 60
     response.set_cookie(
         settings.cookie_name,
         token,
@@ -97,7 +101,13 @@ def _set_cookie(response: Response, token: str, settings, request: Request) -> N
     )
 
 
-def _set_csrf_cookie(response: Response, csrf_token: str, settings, request: Request) -> None:
+def _set_csrf_cookie(
+    response: Response,
+    csrf_token: str,
+    settings,
+    request: Request,
+    ttl_minutes: int | None = None,
+) -> None:
     """Write the double-submit CSRF cookie beside the session cookie.
 
     Why a cookie and not the JSON body it used to be in: the token was considered harmless
@@ -122,7 +132,7 @@ def _set_csrf_cookie(response: Response, csrf_token: str, settings, request: Req
     response.set_cookie(
         settings.csrf_cookie_name,
         csrf_token,
-        max_age=int(settings.session_ttl_minutes) * 60,
+        max_age=int(settings.session_ttl_minutes if ttl_minutes is None else ttl_minutes) * 60,
         httponly=False,
         samesite="lax",
         secure=_cookie_secure(request, settings),
@@ -153,14 +163,17 @@ def _clear_csrf_cookie(response: Response, settings) -> None:
     )
 
 
-def _create_session(db, user: User, request: Request, settings) -> tuple[str, PanelSession]:
+def _create_session(
+    db, user: User, request: Request, settings, ttl_minutes: int | None = None
+) -> tuple[str, PanelSession]:
     """Mint a session row plus the plaintext cookie token (only its hash is stored)."""
     plaintext = new_token()
+    minutes = int(settings.session_ttl_minutes if ttl_minutes is None else ttl_minutes)
     session = PanelSession(
         user_id=user.id,
         token_hash=hash_token(plaintext),
         csrf_token=new_token(24),
-        expires_at=utcnow() + timedelta(minutes=int(settings.session_ttl_minutes)),
+        expires_at=utcnow() + timedelta(minutes=minutes),
         ip=client_ip(request),
         user_agent=(request.headers.get("user-agent") or "")[:255] or None,
     )
@@ -267,6 +280,7 @@ async def login(
     return SessionOut(
         user=UserOut.model_validate(user),
         expires_at=iso(session.expires_at),
+        remember_ttl_minutes=int(settings.remember_session_ttl_minutes),
     )
 
 
@@ -298,6 +312,7 @@ async def me(
     session: CurrentSession,
     user: CurrentUser,
     db: DbSession,
+    settings: SettingsDep,
 ) -> SessionOut:
     """Who the cookie belongs to. The CSRF token is NOT part of this answer any more.
 
@@ -322,6 +337,52 @@ async def me(
     return SessionOut(
         user=UserOut.model_validate(user),
         expires_at=iso(session.expires_at),
+        remember_ttl_minutes=int(settings.remember_session_ttl_minutes),
+    )
+
+
+@router.post("/remember", response_model=SessionOut)
+async def remember(
+    payload: RememberIn,
+    request: Request,
+    response: Response,
+    db: DbSession,
+    user: CurrentUser,
+    session: CurrentSession,
+    _csrf: Annotated[None, CsrfGuard],
+    settings: SettingsDep,
+) -> SessionOut:
+    """Extend (or restore) the current session after the post-sign-in prompt.
+
+    Signing in with the default TTL already created a normal session. The SPA then asks the
+    operator whether to keep this device signed in; answering yes sends {"remember": true} and
+    this route moves the session row's expiry and both cookie lifetimes to
+    remember_session_ttl_minutes. Answering no can send {"remember": false}, which puts a
+    session that was extended earlier back on the default TTL.
+    """
+    minutes = int(
+        settings.remember_session_ttl_minutes
+        if payload.remember
+        else settings.session_ttl_minutes
+    )
+    session.expires_at = utcnow() + timedelta(minutes=minutes)
+    audit_record(
+        db,
+        "auth.remember",
+        actor=user,
+        ip=client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        detail={"remember": payload.remember, "minutes": minutes},
+    )
+    db.commit()
+    token = request.cookies.get(settings.cookie_name)
+    if token:
+        _set_cookie(response, token, settings, request, ttl_minutes=minutes)
+    _set_csrf_cookie(response, session.csrf_token, settings, request, ttl_minutes=minutes)
+    return SessionOut(
+        user=UserOut.model_validate(user),
+        expires_at=iso(session.expires_at),
+        remember_ttl_minutes=int(settings.remember_session_ttl_minutes),
     )
 
 

@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.8.0/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.8.0
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.9.0/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.9.0
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -1367,7 +1367,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.8.0
+  | sudo sh -s -- --ref v1.9.0
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1404,7 +1404,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.8.0
+git fetch --tags && git checkout v1.9.0
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema
@@ -1467,10 +1467,10 @@ online reconnect within one retry interval.
 
 ## Appendix - environment variables
 
-`app/config.py` defines 66 settings; every one is settable as
+`app/config.py` defines 67 settings; every one is settable as
 `TUNNELGATE_<UPPER_SNAKE_NAME>` (plus `TUNNELGATE_ENV_FILE`, which points pydantic at a
 different env file). `docs/CONFIGURATION.md` is the full reference: every setting, its default,
-and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 66 keys - the
+and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 67 keys - the
 ones a normal install sets are active, the rest are commented at their defaults.
 
 Two things are worth knowing before you touch any of them:
@@ -1505,6 +1505,7 @@ The values you are most likely to touch:
 | `TUNNELGATE_COOKIE_NAME` | `tg_session` | Name of the panel session cookie. Renaming is supported; every signed-in operator is logged out once |
 | `TUNNELGATE_COOKIE_DOMAIN` | unset (host-only) | **Leave unset.** Operator opt-in only; a domain cookie is sent to every router host - see §5 "Do not widen the session cookie" |
 | `TUNNELGATE_SESSION_TTL_MINUTES` | `720` | Panel session lifetime |
+| `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` | `14400` | Session lifetime after the post-sign-in "keep this device signed in" prompt |
 | `TUNNELGATE_CSRF_HEADER` | `X-CSRF-Token` | Header the SPA echoes the CSRF token in (`app/deps.py:csrf_protect`) |
 | `TUNNELGATE_CSRF_COOKIE_NAME` | `tg_csrf` | Cookie carrying the same token, written by login beside the session cookie and deleted by logout. Not `HttpOnly` by design; the header and the cookie must agree, so renaming it breaks mutations for sessions that already exist |
 | `TUNNELGATE_DB_URL` | `sqlite:///./data/tunnelgate.db` | SQLAlchemy URL |

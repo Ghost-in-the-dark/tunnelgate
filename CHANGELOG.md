@@ -8,6 +8,35 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.9.0] - 2026-12-25
+
+### Added
+
+- **"Keep this device signed in" prompt after sign-in.** After any successful sign-in
+  (password, second factor or passkey) the login screen now asks whether to keep this device
+  signed in for `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` (default `14400`, ten days). Answering
+  yes calls the new `POST /api/auth/remember` with `{"remember": true}`, which moves the
+  session row's expiry and **both** cookie `Max-Age` values to that period and answers
+  `SessionOut`; answering no leaves the normal `TUNNELGATE_SESSION_TTL_MINUTES` (720, twelve
+  hours) session in place. The endpoint is session- and CSRF-protected, records an
+  `auth.remember` audit row (`{"remember": bool, "minutes": int}`), and with
+  `{"remember": false}` puts an extended session back on the default TTL. `SessionOut` now
+  carries `remember_ttl_minutes` so the SPA names the exact period instead of hardcoding it.
+  New setting: `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` (default `14400`).
+
+### Changed
+
+- `docs/API.md` documents `POST /api/auth/remember` and `remember_ttl_minutes`;
+  `docs/CONFIGURATION.md`, `docs/INSTALL_SERVER.md` and `deploy/env/tunnelgate.env.example`
+  document the new setting (67 settings now); `docs/UI.md` describes the prompt and
+  `docs/SECURITY.md` lists `auth.remember` in the audit table.
+
+### Upgrade notes
+
+No database change and no router change. Existing sessions keep their current expiry until the
+prompt is answered. Set `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` to a value above
+`TUNNELGATE_SESSION_TTL_MINUTES`; the default is ten days.
+
 ## [1.8.0] - 2026-12-24
 
 ### Added

@@ -55,6 +55,15 @@ class SessionOut(BaseModel):
 
     user: UserOut
     expires_at: str | None = None
+    # Minutes a session lasts when the operator opts in to "keep me signed in on this device".
+    # The SPA shows the value in the post-sign-in prompt and POST /api/auth/remember applies it.
+    remember_ttl_minutes: int | None = None
+
+
+class RememberIn(BaseModel):
+    """Body of POST /api/auth/remember."""
+
+    remember: bool
 
 
 class UserCreate(BaseModel):

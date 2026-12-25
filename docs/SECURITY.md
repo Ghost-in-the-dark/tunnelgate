@@ -680,7 +680,7 @@ Every mutation and every access to a router UI or shell is recorded:
 
 | Event | Written when |
 |---|---|
-| `auth.login` / `auth.login_failed` / `auth.logout` / `auth.password` | login attempts and session lifecycle |
+| `auth.login` / `auth.login_failed` / `auth.logout` / `auth.password` / `auth.remember` | login attempts and session lifecycle (including the "keep this device signed in" extension) |
 | `router.create` / `update` / `delete` / `rotate` / `script` | inventory changes |
 | `router.exchange` | a router consumed its bootstrap token (includes the IP) |
 | `luci.open` | an authenticated user hit a router vhost (throttled to 1/min/user/router) |

@@ -86,6 +86,14 @@ runs the WebAuthn prompt without a password. Browsers without WebAuthn or withou
 secure context see an inline explanation (HTTPS or localhost is required) instead of a
 dead button.
 
+**Keep this device signed in** - after any successful sign-in (password, second factor or
+passkey) a small modal asks whether to keep this device signed in for
+`TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` (ten days by default, read from
+`remember_ttl_minutes` in the `SessionOut`). "Yes" calls `POST /api/auth/remember` with
+`remember: true` and both cookies are reissued with the longer `Max-Age`; "No" leaves the
+default `TUNNELGATE_SESSION_TTL_MINUTES` session in place and continues to the destination.
+The dialog cannot be dismissed with a backdrop click, and a failure is shown inline.
+
 ### 5.2 Hosts
 
 Four KPI cards, a filter toolbar, a dense table, a footer with page size and

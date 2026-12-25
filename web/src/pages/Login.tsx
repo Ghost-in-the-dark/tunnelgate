@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, DEFAULT_RETRY_AFTER, api, friendlyMessage, setSession } from '../lib/api'
-import type { LoginResult, MfaMethod, MfaRequired } from '../lib/types'
+import type { LoginResult, MfaMethod, MfaRequired, Session } from '../lib/types'
 import { useAuth } from '../lib/hooks'
 import { PASSKEY_UNSUPPORTED_MESSAGE, getPasskey, isPasskeySupported } from '../lib/webauthn'
 import { Button } from '../components/Button'
+import { Modal } from '../components/Modal'
 import { TextField } from '../components/Field'
 import { InlineAlert } from '../components/States'
 import { Icon } from '../components/Icon'
@@ -55,6 +56,12 @@ export function LoginPage() {
   const usernameRef = useRef<HTMLInputElement>(null)
   const codeRef = useRef<HTMLInputElement>(null)
   const passkeySupported = useMemo(() => isPasskeySupported(), [])
+  // Signing in mints a normal-length session first, then asks whether to keep this device
+  // signed in. Holding the session here (instead of calling setSession straight away) keeps
+  // the bootState redirect from firing before the operator answers.
+  const [rememberPrompt, setRememberPrompt] = useState<{ dest: string; session: Session } | null>(null)
+  const [rememberSaving, setRememberSaving] = useState(false)
+  const [rememberError, setRememberError] = useState<string | null>(null)
 
   // Count the 429 cooldown down to zero, then let the form submit again.
   useEffect(() => {
@@ -139,6 +146,31 @@ export function LoginPage() {
     setPassword('')
   }
 
+  const finishSignIn = (session: Session, dest: string) => {
+    setRememberPrompt(null)
+    setRememberError(null)
+    setSession(session)
+    leave(dest)
+  }
+
+  const answerRemember = async (remember: boolean) => {
+    if (!rememberPrompt || rememberSaving) return
+    if (!remember) {
+      finishSignIn(rememberPrompt.session, rememberPrompt.dest)
+      return
+    }
+    setRememberSaving(true)
+    setRememberError(null)
+    try {
+      const updated = await api.remember(true)
+      finishSignIn(updated, rememberPrompt.dest)
+    } catch (err) {
+      setRememberError(friendlyMessage(err))
+    } finally {
+      setRememberSaving(false)
+    }
+  }
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (retryAfter !== null || submitting) return
@@ -163,11 +195,10 @@ export function LoginPage() {
         setCode('')
         return
       }
-      setSession(result)
       // `from` is history state recorded by RequireAuth or a same-origin path vetted by
       // safeNext(), so this navigation cannot leave the panel; a router handoff is a
       // same-origin /__tg/launch URL, which the server answers with a 303 to the router.
-      leave(from)
+      setRememberPrompt({ dest: from, session: result })
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
         setRetryAfter(err.retryAfter ?? DEFAULT_RETRY_AFTER)
@@ -206,8 +237,7 @@ export function LoginPage() {
         mfaMode === 'totp'
           ? await api.mfaVerifyTotp(mfa.challenge_token, trimmed)
           : await api.mfaVerifyRecovery(mfa.challenge_token, trimmed)
-      setSession(session)
-      leave(from)
+      setRememberPrompt({ dest: from, session })
     } catch (err) {
       showFailure(err, () => {
         resetToPasswordStep()
@@ -232,8 +262,7 @@ export function LoginPage() {
       const challenge = await api.mfaPasskeyOptions(mfa.challenge_token)
       const credential = await getPasskey(challenge.options)
       const session = await api.mfaPasskeyVerify(challenge.challenge_token || mfa.challenge_token, credential)
-      setSession(session)
-      leave(from)
+      setRememberPrompt({ dest: from, session })
     } catch (err) {
       showFailure(err, () => {
         resetToPasswordStep()
@@ -262,8 +291,7 @@ export function LoginPage() {
       const challenge = await api.passkeyOptions(username.trim())
       const credential = await getPasskey(challenge.options)
       const session = await api.passkeyVerify(challenge.challenge_token, credential)
-      setSession(session)
-      leave(from)
+      setRememberPrompt({ dest: from, session })
     } catch (err) {
       showFailure(err, () => {
         setError(EXPIRED_MESSAGE)
@@ -585,6 +613,48 @@ export function LoginPage() {
           Access is logged. Session cookies are HttpOnly and CSRF-protected.
         </p>
       </div>
+
+      <Modal
+        open={rememberPrompt !== null}
+        onClose={() => void answerRemember(false)}
+        title="Keep this device signed in?"
+        description={
+          rememberPrompt
+            ? `Stay signed in on this device for ${Math.max(
+                1,
+                Math.round((rememberPrompt.session.remember_ttl_minutes ?? 14400) / 1440),
+              )} days?`
+            : ''
+        }
+        size="sm"
+        dismissOnBackdrop={false}
+        footer={
+          <>
+            <Button onClick={() => void answerRemember(false)} disabled={rememberSaving}>
+              No, just this session
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => void answerRemember(true)}
+              loading={rememberSaving}
+              data-autofocus
+            >
+              Yes, keep me signed in
+            </Button>
+          </>
+        }
+      >
+        {rememberError ? (
+          <InlineAlert tone="danger" className="mb-2">
+            {rememberError}
+          </InlineAlert>
+        ) : null}
+        <p className="text-2xs leading-relaxed text-muted">
+          Keeping this device signed in remembers you here for the longer period. Only do this on
+          a device you trust and that only you use. You can always sign out from the menu, which
+          ends the session on this device.
+        </p>
+      </Modal>
     </div>
   )
 }

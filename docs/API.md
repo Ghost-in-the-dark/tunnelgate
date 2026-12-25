@@ -99,7 +99,8 @@ grant on top would be theatre. `viewer` is the role grants exist for - see
 {
   "user": {"id": 1, "username": "admin", "display_name": "Administrator",
            "role": "admin", "is_active": true, "created_at": "...", "last_login_at": "..."},
-  "expires_at": "2026-11-18T09:42:34Z"
+  "expires_at": "2026-11-18T09:42:34Z",
+  "remember_ttl_minutes": 14400
 }
 ```
 
@@ -151,13 +152,28 @@ it belongs to.
 
 ### `GET /api/auth/me`
 
-→ `200` `SessionOut` = `{"user": UserOut, "expires_at": "..."}`. No CSRF token in the body:
-it lives in the `tg_csrf` cookie, which login set and logout deletes.
+→ `200` `SessionOut` = `{"user": UserOut, "expires_at": "...", "remember_ttl_minutes": 14400}`.
+No CSRF token in the body: it lives in the `tg_csrf` cookie, which login set and logout deletes.
+`remember_ttl_minutes` is `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` (default 14400, ten days):
+the SPA names that period in the post-sign-in prompt and `POST /api/auth/remember` applies it.
 
 A reloaded SPA boots from this call and reads the cookie. The route does not set it: only login
 writes `tg_csrf` and only logout deletes it, so a browser that lost the cookie has no token
 until it signs in again - the next mutating request fails `403 csrf_failed` rather than
 guessing.
+
+### `POST /api/auth/remember`
+
+Session + CSRF. Body `{"remember": true}` or `{"remember": false}`.
+
+Login always mints a normal-length session first (`TUNNELGATE_SESSION_TTL_MINUTES`, default
+720 = 12 h). After a successful sign-in the SPA asks whether to keep this device signed in;
+answering yes calls this route with `remember: true`, which moves the session row's expiry and
+both cookie lifetimes to `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` (default 14400 = 10 days)
+and answers `200 SessionOut`. Answering no can send `remember: false`, which puts an
+extended session back on the default TTL. Either way the two `Set-Cookie` headers are sent
+again with the matching `Max-Age`, and `auth.remember` is written to the audit log with
+`{"remember": bool, "minutes": int}` in `detail`. The session token itself does not change.
 
 ### `POST /api/auth/password`
 
@@ -753,7 +769,7 @@ not implemented; see [SECURITY.md §8](SECURITY.md#8-audit).
             "ip": "198.51.100.7", "detail": null}], "total": 41}
 ```
 
-Actions: `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password`, `router.create`,
+Actions: `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password`, `auth.remember`, `router.create`,
 `router.update`, `router.delete`, `router.rotate`, `router.script`, `router.exchange`,
 `luci.open`, `console.start`, `console.open`, `console.close`, `console.terminate`,
 `console.host_key.cleared`, `user.create`, `user.update`, `user.delete`,
@@ -1014,7 +1030,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.8.0",
+"version": "1.9.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

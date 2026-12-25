@@ -248,6 +248,9 @@ export const api = {
 
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
 
+  remember: (remember: boolean) =>
+    request<Session>('/api/auth/remember', { method: 'POST', body: { remember } }),
+
   changePassword: (currentPassword: string, newPassword: string) =>
     request<void>('/api/auth/password', {
       method: 'POST',

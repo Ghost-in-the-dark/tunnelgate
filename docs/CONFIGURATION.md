@@ -14,7 +14,7 @@ wrong - see [Trap 1](#trap-1-x-forwarded-proto-is-used-by-the-panel-not-just-uvi
 
 ## How settings are loaded
 
-`app/config.py` defines one `pydantic_settings.BaseSettings` subclass, `Settings`, with 66
+`app/config.py` defines one `pydantic_settings.BaseSettings` subclass, `Settings`, with 67
 fields (the count is checked by the tests). Its `model_config` says how they are read:
 
 | Config | Value | Consequence |
@@ -151,6 +151,7 @@ at fleet size the journal becomes unreadable.
 | `TUNNELGATE_COOKIE_DOMAIN` | unset | Domain scope of the session cookie. Unset means host-only. Read [Trap 5](#trap-5-cookie_domain-hands-the-session-to-every-router) before touching it. |
 | `TUNNELGATE_COOKIE_SECURE` | `false` | Force the `Secure` flag. The cookie is already marked `Secure` whenever the request arrives over HTTPS from a trusted proxy, so a normal TLS deployment needs nothing here. Read [Trap 4](#trap-4-cookie_secure-forcing-it-on-breaks-plain-http-deployments). |
 | `TUNNELGATE_SESSION_TTL_MINUTES` | `720` | Panel session lifetime: both the cookie `max-age` and the stored session expiry. |
+| `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` | `14400` | Lifetime of a session after the operator answers "keep this device signed in" on the post-sign-in prompt (`POST /api/auth/remember` with `remember: true`): ten days by default. It only ever extends `TUNNELGATE_SESSION_TTL_MINUTES`; both cookie `max-age` values follow it, so set it above the default TTL. `SessionOut.remember_ttl_minutes` carries the value to the SPA. |
 | `TUNNELGATE_CSRF_HEADER` | `X-CSRF-Token` | Header every state-changing API call must carry. |
 | `TUNNELGATE_CSRF_COOKIE_NAME` | `tg_csrf` | Name of the CSRF cookie that `POST /api/auth/login` writes beside the session cookie. Its value is the session's CSRF token, and a mutating request must echo it in `TUNNELGATE_CSRF_HEADER` *and* send the cookie back; `app/deps.py:csrf_protect` requires the header, the cookie and the session row to agree. Deliberately **not** `HttpOnly` - the SPA reads it with `document.cookie` because the token is no longer in any JSON body. The SPA reads a hardcoded `tg_csrf` (a static bundle cannot see server settings), so a deployment that renames this must rebuild `web/` with the new name - renaming it on the server alone leaves the panel able to sign in but unable to mutate anything. |
 | `TUNNELGATE_ADMIN_USERNAME` | `admin` | Username of the account seeded on first start. |

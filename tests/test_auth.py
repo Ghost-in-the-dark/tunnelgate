@@ -177,9 +177,10 @@ def test_me_does_not_return_a_csrf_token(client, admin_client, settings):
     r = admin_client.get("/api/auth/me")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"user", "expires_at"}
+    assert set(body) == {"user", "expires_at", "remember_ttl_minutes"}
     assert "csrf_token" not in body
     assert body["user"]["username"] == "admin"
+    assert body["remember_ttl_minutes"] == settings.remember_session_ttl_minutes
     # Belt and braces: the token appears nowhere in the serialised response.
     assert admin_client.cookies[settings.csrf_cookie_name] not in r.text
 
@@ -232,6 +233,89 @@ def test_change_password_requires_csrf(admin_client, settings):
         admin_client.headers[settings.csrf_header] = saved
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "csrf_failed"
+
+
+# --------------------------------------------------- "keep this device signed in"
+def test_remember_extends_the_session_and_both_cookies(admin_client, settings, db):
+    from app.config import utcnow
+    from app.models import PanelSession
+
+    before = admin_client.get("/api/auth/me").json()
+    r = admin_client.post("/api/auth/remember", json={"remember": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["remember_ttl_minutes"] == settings.remember_session_ttl_minutes
+    assert body["expires_at"] > before["expires_at"]
+    row = (
+        db.query(PanelSession)
+        .filter_by(token_hash=hash_token(admin_client.cookies["tg_session"]))
+        .one()
+    )
+    remaining = (row.expires_at - utcnow()).total_seconds()
+    assert abs(remaining - settings.remember_session_ttl_minutes * 60) < 120
+    session_attrs = _cookie_attrs(r, settings.cookie_name)
+    csrf_attrs = _cookie_attrs(r, settings.csrf_cookie_name)
+    assert session_attrs.get("max-age") == str(settings.remember_session_ttl_minutes * 60)
+    assert csrf_attrs.get("max-age") == str(settings.remember_session_ttl_minutes * 60)
+    assert "httponly" in session_attrs
+    assert "httponly" not in csrf_attrs
+    assert r.text.count(body["user"]["username"]) >= 1
+
+
+def test_remember_false_returns_the_session_to_the_default_ttl(admin_client, settings, db):
+    from app.config import utcnow
+    from app.models import PanelSession
+
+    assert admin_client.post("/api/auth/remember", json={"remember": True}).status_code == 200
+    r = admin_client.post("/api/auth/remember", json={"remember": False})
+    assert r.status_code == 200, r.text
+    row = (
+        db.query(PanelSession)
+        .filter_by(token_hash=hash_token(admin_client.cookies["tg_session"]))
+        .one()
+    )
+    remaining = (row.expires_at - utcnow()).total_seconds()
+    assert abs(remaining - settings.session_ttl_minutes * 60) < 120
+    assert _cookie_attrs(r, settings.cookie_name).get("max-age") == str(
+        settings.session_ttl_minutes * 60
+    )
+    assert _cookie_attrs(r, settings.csrf_cookie_name).get("max-age") == str(
+        settings.session_ttl_minutes * 60
+    )
+
+
+def test_remember_writes_an_audit_row(admin_client, db):
+    r = admin_client.post("/api/auth/remember", json={"remember": True})
+    assert r.status_code == 200, r.text
+    rows = (
+        db.query(AuditLog)
+        .filter_by(action="auth.remember")
+        .order_by(AuditLog.id.desc())
+        .all()
+    )
+    assert rows
+    assert rows[0].detail is not None
+    assert '"remember": true' in rows[0].detail
+
+
+def test_remember_requires_csrf_and_a_session(app, admin_client, settings):
+    from fastapi.testclient import TestClient
+
+    saved = admin_client.headers.pop(settings.csrf_header)
+    try:
+        r = admin_client.post("/api/auth/remember", json={"remember": True})
+    finally:
+        admin_client.headers[settings.csrf_header] = saved
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "csrf_failed"
+    with TestClient(app) as anon:
+        assert anon.post("/api/auth/remember", json={"remember": True}).status_code == 401
+
+
+def test_remember_rejects_a_body_that_is_not_a_boolean(admin_client):
+    r = admin_client.post("/api/auth/remember", json={})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
 
 
 # --------------------------------------------------- double submit: cookie AND header

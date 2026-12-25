@@ -148,6 +148,12 @@ class Settings(BaseSettings):
     cookie_domain: str | None = None
     cookie_secure: bool = False
     session_ttl_minutes: int = 720
+    # How long a session lives when the operator answers "yes" to the prompt shown after
+    # signing in ("keep me signed in on this device?"). It only ever extends the session above:
+    # POST /api/auth/remember moves the expiry and both cookie lifetimes to this value, and
+    # SessionOut.remember_ttl_minutes carries the number to the SPA so the prompt can name the
+    # exact number of days instead of hardcoding it.
+    remember_session_ttl_minutes: int = 14400
     csrf_header: str = "X-CSRF-Token"
     # The double-submit half of the CSRF check: the session's token is written to this cookie
     # beside the session cookie, and every mutating request must echo it in csrf_header.

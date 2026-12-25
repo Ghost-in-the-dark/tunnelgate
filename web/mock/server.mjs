@@ -510,7 +510,11 @@ async function handleApi(req, res, url) {
     json(
       res,
       200,
-      { user: user, expires_at: new Date(Date.now() + 86400000).toISOString() },
+      {
+        user: user,
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
+        remember_ttl_minutes: 14400,
+      },
       {
         // Two cookies, as the real app/api/auth.py writes them: the session is HttpOnly, and
         // the CSRF token is readable by script because src/lib/api.ts echoes it back in the
@@ -536,7 +540,33 @@ async function handleApi(req, res, url) {
     json(res, 200, {
       user: session.user,
       expires_at: new Date(Date.now() + 86400000).toISOString(),
+      remember_ttl_minutes: 14400,
     })
+    return
+  }
+
+  if (path === '/api/auth/remember' && method === 'POST') {
+    const session = requireUser(req, res)
+    if (!session) return
+    if (!requireCsrf(req, res, session)) return
+    const body = await readBody(req)
+    const minutes = body.remember ? 14400 : 720
+    const sid = cookie(req, 'tg_session')
+    json(
+      res,
+      200,
+      {
+        user: session.user,
+        expires_at: new Date(Date.now() + minutes * 60000).toISOString(),
+        remember_ttl_minutes: 14400,
+      },
+      {
+        'set-cookie': [
+          'tg_session=' + sid + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + minutes * 60,
+          'tg_csrf=' + session.csrf + '; Path=/; SameSite=Lax; Max-Age=' + minutes * 60,
+        ],
+      },
+    )
     return
   }
 

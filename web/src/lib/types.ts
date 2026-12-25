@@ -28,6 +28,8 @@ export interface User {
 export interface Session {
   user: User
   expires_at: string | null
+  /** Minutes the session lives when the operator opts in to keep this device signed in. */
+  remember_ttl_minutes?: number | null
 }
 
 /** One second factor the server accepts for a password sign-in. */

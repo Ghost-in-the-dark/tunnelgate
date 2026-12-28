@@ -3402,3 +3402,49 @@ def test_heartbeat_rejects_a_malformed_ssh_endpoint(ssh_installed, tmp_path: Pat
     assert result.returncode == 0, result.stdout + result.stderr
     assert "port is not a number" in result.stderr
     assert uci_options(config)["ssh_host"] == "192.168.50.10"
+
+
+def test_the_minted_luci_session_can_use_cgi_io(tmp_path: Path) -> None:
+    """Without the cgi-io scope every cgi-download and cgi-exec request is a 403."""
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, log, _state = _luci_fake_ubus(tmp_path)
+    with _LuciPanel() as panel:
+        _heartbeat_config(tmp_path, panel.url)
+        result, _config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    assert any("session grant" in c and "cgi-io" in c for c in calls), calls
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_live_luci_session_gains_cgi_io_only_when_missing(tmp_path: Path, allowed: bool) -> None:
+    """A session from an older agent is fixed in place rather than re-minted."""
+    sid = "1" * 32
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, log, _state = _luci_fake_ubus(tmp_path, f"{sid} {'a' * 32}\n")
+    # The shared stub has no "session access", so answer that one here.
+    stub = tmp_path / "fake-ubus" / "ubus"
+    stub.rename(stub.with_name("ubus-real"))
+    answer = "true" if allowed else "false"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '*"session access "*)\n'
+        '    printf "%s\\n" "$*" >>"$TG_FAKE_UBUS_LOG"\n'
+        f"    echo '{{\"access\": {answer}}}'\n"
+        "    exit 0 ;;\n"
+        "esac\n"
+        'exec "${0%/*}/ubus-real" "$@"\n'
+    )
+    stub.chmod(0o755)
+    with _LuciPanel() as panel:
+        _heartbeat_config(tmp_path, panel.url, luci_sid=sid)
+        result, _config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    assert any("session access" in c for c in calls), calls
+    assert not any("session create" in c for c in calls), calls
+    grants = [c for c in calls if "session grant" in c]
+    assert len(grants) == (0 if allowed else 1), calls
+    assert all("cgi-io" in c for c in grants), calls
+    assert panel.calls[0]["luci_session"] == sid

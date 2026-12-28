@@ -28,7 +28,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.3"
+CLIENT_VERSION="1.4"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -331,6 +331,16 @@ ensure_luci_session() {
         if luci_ubus_call session get "{\"ubus_rpc_session\":\"$_luci_stored\"}"; then
             _luci_live_token=$(json_get values.token "$TMP_DIR/luci-ubus.json" 2>/dev/null)
             if [ -n "$_luci_live_token" ]; then
+                # Agents up to 1.3 minted sessions without the cgi-io scope, and a live
+                # session is never re-minted. Add the scope in place, only when rpcd says
+                # it is missing.
+                _luci_probe="{\"ubus_rpc_session\":\"$_luci_stored\",\"scope\":\"cgi-io\",\"object\":\"download\",\"function\":\"read\"}"
+                if luci_ubus_call session access "$_luci_probe" &&
+                    grep -q '"access"[[:space:]]*:[[:space:]]*false' "$TMP_DIR/luci-ubus.json"; then
+                    _luci_grant="{\"ubus_rpc_session\":\"$_luci_stored\",\"scope\":\"cgi-io\",\"objects\":[[\"*\",\"*\"]]}"
+                    luci_ubus_call session grant "$_luci_grant" ||
+                        log "could not add the cgi-io scope to the luci session"
+                fi
                 LUCI_SESSION=$_luci_stored
                 LUCI_SESSION_SEND=1
                 return 0
@@ -348,7 +358,7 @@ ensure_luci_session() {
                 _luci_set="{\"ubus_rpc_session\":\"$_luci_sid\",\"values\":{\"token\":\"$_luci_token\",\"username\":\"root\"}}"
                 if luci_ubus_call session set "$_luci_set"; then
                     _luci_ok=1
-                    for _luci_scope in ubus uci file; do
+                    for _luci_scope in ubus uci file cgi-io; do
                         _luci_wild='["*","*"]'
                         _luci_grant="{\"ubus_rpc_session\":\"$_luci_sid\",\"scope\":\"$_luci_scope\",\"objects\":[$_luci_wild]}"
                         if ! luci_ubus_call session grant "$_luci_grant"; then
@@ -363,7 +373,7 @@ ensure_luci_session() {
                             if [ -n "$_luci_objects" ]; then
                                 _luci_objects="$_luci_objects,"
                             fi
-                            _luci_objects="$_luci_objects[\"$_luci_group\",\"read\"],[\"$_luci_group\",\"write\"]"
+                            _luci_objects="${_luci_objects}[\"$_luci_group\",\"read\"],[\"$_luci_group\",\"write\"]"
                         done <"$TMP_DIR/luci-groups"
                         if [ -n "$_luci_objects" ]; then
                             _luci_grant="{\"ubus_rpc_session\":\"$_luci_sid\",\"scope\":\"access-group\",\"objects\":[$_luci_objects]}"

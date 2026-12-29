@@ -1191,11 +1191,11 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.4")
+    bundle = _test_bundle("1.5")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.4",
+            "version": "1.5",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": hashlib.sha256(bundle).hexdigest(),
         }
@@ -1204,7 +1204,7 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uci_options(config)["client_version"] == "1.4"
+    assert uci_options(config)["client_version"] == "1.5"
     assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
     assert "tunnel not restarted" in result.stderr
     assert any(c["path"].endswith("/agent-update") for c in panel.calls)
@@ -1217,11 +1217,11 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.4")
+    bundle = _test_bundle("1.5")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.4",
+            "version": "1.5",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": "0" * 64,
         }
@@ -1232,7 +1232,7 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "checksum mismatch" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.3"
+    assert uci_options(config)["client_version"] == "1.4"
 
 
 # ---------------------------------------------------------------------------------------
@@ -3413,7 +3413,14 @@ def test_the_minted_luci_session_can_use_cgi_io(tmp_path: Path) -> None:
         result, _config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
     assert result.returncode == 0, result.stderr
     calls = log.read_text().splitlines()
-    assert any("session grant" in c and "cgi-io" in c for c in calls), calls
+    cgi_grants = [c for c in calls if "session grant" in c and '"scope":"cgi-io"' in c]
+    assert len(cgi_grants) == 1, calls
+    # Never rpcd's wildcard pair: cgi-io also exposes upload and backup, and a narrow
+    # tuple grant is what cgi-download/cgi-exec/cgi-upload/cgi-backup actually check.
+    assert '["download","read"]' in cgi_grants[0], cgi_grants
+    assert '["exec","read"]' in cgi_grants[0], cgi_grants
+    assert '["upload","write"]' in cgi_grants[0], cgi_grants
+    assert '["backup","read"]' in cgi_grants[0], cgi_grants
 
 
 @pytest.mark.parametrize("allowed", [False, True])
@@ -3446,5 +3453,10 @@ def test_a_live_luci_session_gains_cgi_io_only_when_missing(tmp_path: Path, allo
     assert not any("session create" in c for c in calls), calls
     grants = [c for c in calls if "session grant" in c]
     assert len(grants) == (0 if allowed else 1), calls
-    assert all("cgi-io" in c for c in grants), calls
+    assert all('"scope":"cgi-io"' in c for c in grants), calls
+    for c in grants:
+        assert '["download","read"]' in c, c
+        assert '["exec","read"]' in c, c
+        assert '["upload","write"]' in c, c
+        assert '["backup","read"]' in c, c
     assert panel.calls[0]["luci_session"] == sid

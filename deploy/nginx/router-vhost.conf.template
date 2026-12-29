@@ -117,5 +117,12 @@ server {
         # No buffering: LuCI streams sysupgrade output and ubus events.
         proxy_buffering         off;
         proxy_request_buffering off;
+
+        # cgi-io sends Content-Length and uhttpd adds Transfer-Encoding: chunked over
+        # HTTP/1.1; nginx 1.23+ rejects both together as a 502. Ask cgi-* over 1.0.
+        location /cgi-bin/cgi- {
+            proxy_pass http://<bind>:<tunnel_port>/cgi-bin/cgi-;
+            proxy_http_version 1.0;
+        }
     }
 }

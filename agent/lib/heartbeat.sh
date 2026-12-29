@@ -308,6 +308,28 @@ luci_random_token() {
 #                                              the panel clears what it had and falls back to
 #                                              the operator's own cookies)
 #   LUCI_SESSION_SEND=0                       -> field omitted (no rpcd support, nothing stored)
+# luci_cgi_io_missing: true when the stored rpcd session lacks any of the four cgi-io
+# tuples LuCI's cgi-download, cgi-exec, cgi-upload and cgi-backup check. Only an explicit
+# "access":false counts as missing; a failed ubus call leaves the session alone, as a
+# broken rpcd is not something a grant fixes. Every tuple is checked so a partially
+# granted session is completed too, and the grant itself is scoped to those tuples
+# instead of rpcd's wildcard pair.
+luci_cgi_io_missing() {
+    _luci_probe_sid="$1"
+    for _luci_op in download:read exec:read upload:write backup:read; do
+        _luci_obj=${_luci_op%%:*}
+        _luci_func=${_luci_op##*:}
+        _luci_probe="{\"ubus_rpc_session\":\"$_luci_probe_sid\",\"scope\":\"cgi-io\",\"object\":\"$_luci_obj\",\"function\":\"$_luci_func\"}"
+        if ! luci_ubus_call session access "$_luci_probe"; then
+            return 1
+        fi
+        if grep -q '"access"[[:space:]]*:[[:space:]]*false' "$TMP_DIR/luci-ubus.json"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 ensure_luci_session() {
     LUCI_SESSION=""
     LUCI_SESSION_SEND=0
@@ -332,12 +354,12 @@ ensure_luci_session() {
             _luci_live_token=$(json_get values.token "$TMP_DIR/luci-ubus.json" 2>/dev/null)
             if [ -n "$_luci_live_token" ]; then
                 # Agents up to 1.3 minted sessions without the cgi-io scope, and a live
-                # session is never re-minted. Add the scope in place, only when rpcd says
-                # it is missing.
-                _luci_probe="{\"ubus_rpc_session\":\"$_luci_stored\",\"scope\":\"cgi-io\",\"object\":\"download\",\"function\":\"read\"}"
-                if luci_ubus_call session access "$_luci_probe" &&
-                    grep -q '"access"[[:space:]]*:[[:space:]]*false' "$TMP_DIR/luci-ubus.json"; then
-                    _luci_grant="{\"ubus_rpc_session\":\"$_luci_stored\",\"scope\":\"cgi-io\",\"objects\":[[\"*\",\"*\"]]}"
+                # session is never re-minted. Add the missing tuples in place, never a
+                # wildcard: cgi-io also exposes upload and backup, which LuCI's graphs on
+                # /cgi-bin/cgi-download and cgi-exec do not need.
+                if luci_cgi_io_missing "$_luci_stored"; then
+                    _luci_cgio='["download","read"],["exec","read"],["upload","write"],["backup","read"]'
+                    _luci_grant="{\"ubus_rpc_session\":\"$_luci_stored\",\"scope\":\"cgi-io\",\"objects\":[$_luci_cgio]}"
                     luci_ubus_call session grant "$_luci_grant" ||
                         log "could not add the cgi-io scope to the luci session"
                 fi
@@ -358,13 +380,20 @@ ensure_luci_session() {
                 _luci_set="{\"ubus_rpc_session\":\"$_luci_sid\",\"values\":{\"token\":\"$_luci_token\",\"username\":\"root\"}}"
                 if luci_ubus_call session set "$_luci_set"; then
                     _luci_ok=1
-                    for _luci_scope in ubus uci file cgi-io; do
+                    for _luci_scope in ubus uci file; do
                         _luci_wild='["*","*"]'
                         _luci_grant="{\"ubus_rpc_session\":\"$_luci_sid\",\"scope\":\"$_luci_scope\",\"objects\":[$_luci_wild]}"
                         if ! luci_ubus_call session grant "$_luci_grant"; then
                             _luci_ok=0
                         fi
                     done
+                    if [ "$_luci_ok" = "1" ]; then
+                        _luci_cgio='["download","read"],["exec","read"],["upload","write"],["backup","read"]'
+                        _luci_grant="{\"ubus_rpc_session\":\"$_luci_sid\",\"scope\":\"cgi-io\",\"objects\":[$_luci_cgio]}"
+                        if ! luci_ubus_call session grant "$_luci_grant"; then
+                            _luci_ok=0
+                        fi
+                    fi
                     if [ "$_luci_ok" = "1" ]; then
                         luci_acl_groups >"$TMP_DIR/luci-groups" 2>/dev/null
                         _luci_objects=""

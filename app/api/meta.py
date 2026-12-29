@@ -71,6 +71,7 @@ async def panel_config(db: DbSession, user: CurrentUser, settings: SettingsDep) 
         agent_endpoint_testable=endpoint is not None,
         panel_listen_address=settings.panel_listen_address,
         tunnel_listen_address=settings.tunnel_listen_address,
+        pin_reuse_seconds=settings.pin_reuse_seconds,
     )
 
 

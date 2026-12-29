@@ -189,6 +189,12 @@ class Settings(BaseSettings):
     # How long the browser keeps the router-host cookie. LuCI has no session of its own here,
     # so this is the whole authorization lifetime for that one device.
     router_session_ttl_minutes: int = 60
+    # How long a successful PIN entry (POST /api/auth/pin/verify) unlocks console and LuCI
+    # opens for that user. The PIN is a step-up check, not a second sign-in: once proved, the
+    # user may open another console or LuCI page inside this window without typing it again,
+    # then the panel asks for it again. 0 effectively asks on every open; a long window
+    # weakens the step-up. Bounds are enforced by the validator below.
+    pin_reuse_seconds: int = 60
     # Reverse-proxy support. The panel is usually published by nginx, Caddy, Traefik or a cloud
     # load balancer, so the socket peer is the proxy and the client address arrives in
     # X-Forwarded-For. Those headers are attacker-controlled unless the peer is one of ours,
@@ -330,6 +336,17 @@ class Settings(BaseSettings):
     # "on unless TUNNELGATE_ENV=production", which keeps the dev experience and closes the
     # hole in the default production deployment.
     docs_enabled: bool | None = None
+
+    @field_validator("pin_reuse_seconds")
+    @classmethod
+    def _check_pin_reuse_seconds(cls, value: object) -> int:
+        """Refuse a PIN reuse window that would defeat the step-up (negative or unbounded)."""
+        seconds = int(value)  # type: ignore[arg-type]
+        if seconds < 0:
+            raise ValueError("TUNNELGATE_PIN_REUSE_SECONDS must not be negative")
+        if seconds > 3600:
+            raise ValueError("TUNNELGATE_PIN_REUSE_SECONDS must be at most 3600 (1 hour)")
+        return seconds
 
     @field_validator("panel_bind_address", "tunnel_bind_address", "bind_address", mode="before")
     @classmethod

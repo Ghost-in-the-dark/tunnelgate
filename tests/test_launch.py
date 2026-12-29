@@ -27,6 +27,7 @@ from app.services.launch import (
     ticket_from_uri,
     verify_router_cookie,
 )
+from tests.conftest import provision_pin_mfa_for_username
 
 
 def _user(username: str = "launch-user", role: str = "operator") -> int:
@@ -46,6 +47,8 @@ def _login(client, username: str = "launch-user", password: str = "user-t3st-pas
 
     token = r.cookies[get_settings().csrf_cookie_name]
     client.headers[get_settings().csrf_header] = token
+    # Provisioned after login: /__tg/launch now requires MFA enrolled and a verified PIN.
+    provision_pin_mfa_for_username(username)
     return token
 
 

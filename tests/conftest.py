@@ -20,6 +20,60 @@ from app.security import hash_password
 
 ADMIN_PASSWORD = "admin-t3st-pass"
 
+# Known TOTP seed (RFC 6238 test vector, base32) the test provisioning helper installs. It only
+# has to be a valid base32 seed; the MFA/PIN gate checks row presence, not a live code, and the
+# tests that sign in through the MFA endpoint enrol their own authenticator.
+PROVISIONED_TOTP_SECRET = "JBSWY3DPEHPK3PXP"
+
+
+def provision_pin_mfa(user_id: int, *, pin: str = "123456", recent: bool = True) -> None:
+    """Give an existing account an enabled TOTP row and a PIN row without using the API.
+
+    The PIN/MFA gate requires an enrolled second factor and a recently verified PIN to open a
+    console or LuCI. A test that logs a password-only account in and then calls one of those
+    routes would be refused, so it provisions the account right after login. This deliberately
+    does NOT go through the login MFA challenge: tests that exercise MFA sign-in need an
+    account with no second factor until they enrol one, so calling this must be opt-in.
+    """
+    from datetime import timedelta
+
+    from app.config import utcnow
+    from app.models import UserPin, UserTotp
+    from app.security import encrypt_secret
+
+    with session_scope() as s:
+        if s.get(UserTotp, user_id) is None:
+            s.add(
+                UserTotp(
+                    user_id=user_id,
+                    secret_encrypted=encrypt_secret(PROVISIONED_TOTP_SECRET, get_settings()),
+                    enabled=True,
+                    enabled_at=utcnow(),
+                )
+            )
+        row = s.get(UserPin, user_id)
+        if row is None:
+            row = UserPin(user_id=user_id, pin_hash=hash_password(pin))
+            s.add(row)
+        if recent:
+            row.last_verified_at = utcnow()
+        else:
+            row.last_verified_at = utcnow() - timedelta(seconds=3600)
+        row.failed_attempts = 0
+        row.locked_until = None
+        s.flush()
+
+
+def provision_pin_mfa_for_username(username: str, **kwargs) -> None:
+    """Resolve a username to its id and provision MFA+PIN rows for it."""
+    from app.models import User
+
+    with session_scope() as s:
+        user = s.query(User).filter_by(username=username).one_or_none()
+        user_id = user.id if user is not None else None
+    if user_id is not None:
+        provision_pin_mfa(user_id, **kwargs)
+
 
 def make_settings(tmp_path: Path, **overrides) -> Settings:
     data = tmp_path / "data"
@@ -109,6 +163,7 @@ def _reset_runtime_state() -> None:
         ("app.api.auth", ("LOGIN_LIMITER", "_LIMITER")),
         ("app.api.bootstrap", ("EXCHANGE_LIMITER",)),
         ("app.api.mfa", ("MFA_LIMITER",)),
+        ("app.api.pin", ("PIN_LIMITER",)),
         ("app.services.console", ("TICKETS", "SESSIONS")),
         ("app.services.launch", ("TICKETS",)),
     ):

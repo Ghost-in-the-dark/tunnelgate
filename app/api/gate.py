@@ -36,6 +36,7 @@ from ..models import Router, RouterLuciSession, User
 from ..services.access import FULL_ACCESS_ROLES, can_access_router
 from ..services.audit import record as audit_record
 from ..services.launch import router_cookie_names, verify_router_cookie
+from ..services.pin import pin_requirement
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +188,20 @@ async def auth_request(
             user.username,
             user.role,
         )
+        return _deny()
+
+    # The PIN step-up check. A panel-session open needs MFA enrolled, a PIN configured and a
+    # PIN entry within the reuse window; a router-cookie open was already authorized by a PIN
+    # when the ticket was minted and only keeps the account requirement (MFA + PIN configured),
+    # so long-lived LuCI pages do not break sixty seconds after the hand-off.
+    if (
+        pin_requirement(
+            db, user, require_recent=not via_router_cookie, reuse_seconds=settings.pin_reuse_seconds
+        )
+        is not None
+    ):
+        # Same plain 401 as every other refusal: the browser is bounced to the panel login,
+        # which hands it to /pin; the gate does not reveal which condition is missing.
         return _deny()
 
     if _should_audit(user.id, item.id, time.monotonic()):

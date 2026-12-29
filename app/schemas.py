@@ -166,6 +166,28 @@ class PasswordConfirmIn(BaseModel):
     password: str = Field(min_length=1, max_length=256)
 
 
+# ------------------------------------------------------------------ PIN for console/LuCI
+class PinSetupIn(PasswordConfirmIn):
+    pin: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class PinChangeIn(PinSetupIn):
+    pass
+
+
+class PinVerifyIn(BaseModel):
+    pin: str = Field(min_length=1, max_length=64)
+
+
+class PinStatusOut(BaseModel):
+    configured: bool
+    mfa_enabled: bool
+    recently_verified: bool
+    reuse_seconds: int
+    locked: bool = False
+    locked_until: str | None = None
+
+
 class TotpEnableIn(BaseModel):
     code: str = Field(min_length=1, max_length=16)
 
@@ -570,6 +592,8 @@ class ConfigOut(BaseModel):
     # them but never change them.
     panel_listen_address: str = "127.0.0.1"
     tunnel_listen_address: str = "127.0.0.1"
+    # How long a verified PIN unlocks console/LuCI opens (TUNNELGATE_PIN_REUSE_SECONDS).
+    pin_reuse_seconds: int = 60
 
 
 class StatsOut(BaseModel):

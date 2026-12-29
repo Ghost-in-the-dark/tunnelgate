@@ -164,6 +164,7 @@ delivered by heartbeat and revocable by rotation.
 | **Roles with per-router grants** | `admin` and `operator` reach every router; a `viewer` reaches only the routers granted to them - enforced identically at the proxy gate, the API, the launch hand-off, the console and the counters. |
 | **CSRF that does not travel in a body** | The token is a cookie plus a header, both compared in constant time against the session row, so no API response hands it to a same-origin reader. |
 | **MFA that includes passwordless sign-in** | Accounts can enrol an authenticator app (TOTP), passkeys (WebAuthn) or both under Settings → Account. With a factor enrolled, the password step returns a challenge instead of a session; recovery codes cover a lost device. The login page also offers sign-in with only a username and a passkey. |
+| **PIN step-up for console and LuCI** | Opening a console or a router's LuCI requires MFA plus a per-user 6-digit PIN (set in Settings → Account, re-asked after `TUNNELGATE_PIN_REUSE_SECONDS`, 60 s by default). The enforcement is shared by the gate, the launch hand-off and `console/start`; browsers are sent to `/pin` to set or enter it. |
 | **Login throttling and a real audit trail** | Append-only, covering every access and mutation, with the actor, the address and the outcome. |
 | **Forwarded headers only from where you say** | `X-Forwarded-For` is believed only from `TUNNELGATE_TRUSTED_PROXIES` and read from the right, so rate limits and audit addresses cannot be forged by a header. When another proxy sits in front of this host's nginx (NPMplus, nginx-proxy-manager, ...), `--edge-proxy` makes nginx resolve the real client with `http_realip_module` first, so `client_ip` and the audit log record the client instead of the edge. |
 | **Two addresses per router** | `lan_ip` is the LAN address the router reports for itself (LAN `br-lan`, e.g. `192.168.50.150`); `client_ip` is the source address the panel observed. The router list and detail page show both, and the LAN IP is never used for routing or security decisions. |
@@ -261,7 +262,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.10.0
+  | sudo sh -s -- --ref v1.11.0
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes
@@ -278,8 +279,9 @@ to the panel.
 ```
 app/                  FastAPI application
   api/                routers grouped by resource (auth, routers, bootstrap, heartbeat, audit,
-                      users, meta, gate, console, console_ws)
-  services/           ports, keys, bootstrap, tunnels, monitor, proxy, console, audit, access
+                      users, meta, gate, console, console_ws, mfa, pin)
+  services/           ports, keys, bootstrap, tunnels, monitor, proxy, console, audit, access,
+                      mfa, pin
   config.py db.py models.py schemas.py security.py deps.py errors.py main.py cli.py
 agent/                OpenWrt installer, procd init script, uninstaller (POSIX sh / dropbear)
 deploy/               nginx + Caddy configs, sshd drop-in, systemd units, docker-compose
@@ -337,10 +339,12 @@ These are decisions, not gaps - each one is written down with its reasoning.
 1. **A panel RCE can decrypt console keys** (they must be unsealed per handshake). Tunnel keys are
    never stored. Mitigate by keeping the panel minimal and ringing it with a network policy.
 2. **scrypt parameters** (`n=2^14`) are tuned for login latency, not for offline resistance.
-3. **MFA is opt-in and per account.** TOTP, passkeys and recovery codes can be enrolled in
-   Settings, and passkey-only sign-in is available from the login page. It is not enforced by a
-   policy: an account with nothing enrolled still signs in with a password alone, and there is no
-   admin switch to require MFA for a role. WebAuthn needs a secure context (HTTPS or localhost).
+3. **MFA is mandatory only for protected opens, not for panel sign-in.** TOTP, passkeys and
+   recovery codes can be enrolled in Settings, and passkey-only sign-in is available from the login
+   page. An account with nothing enrolled still signs in with a password alone, and there is no
+   admin switch to require MFA for a role, but opening a console or a router's LuCI now requires
+   MFA plus a per-user 6-digit PIN (set in Settings → Account, re-asked after the configured reuse window, 60 s by default).
+   WebAuthn needs a secure context (HTTPS or localhost).
 4. **Per-router access is grant-based, not group-based.** `admin` and `operator` reach every router;
    a `viewer` reaches only the routers an admin grants them
    (`GET/PUT /api/v1/users/{id}/routers`). Groups stay labels. There is no cross-tenant mode: every

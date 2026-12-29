@@ -24,6 +24,7 @@ from app.errors import ApiError
 from app.models import Router, RouterGrant, User
 from app.security import hash_password
 from app.services.access import accessible_router_ids, can_access_router, require_router_access
+from tests.conftest import provision_pin_mfa_for_username
 
 
 def _login(client, username: str, password: str = "user-t3st-pass") -> str:
@@ -38,6 +39,8 @@ def _login(client, username: str, password: str = "user-t3st-pass") -> str:
     token = r.cookies.get(get_settings().csrf_cookie_name) or r.json().get("csrf_token")
     assert token, "login returned no CSRF token in the cookie or the body"
     client.headers[get_settings().csrf_header] = token
+    # Provisioned after login: the gate now demands MFA enrolled and a recent PIN.
+    provision_pin_mfa_for_username(username)
     return token
 
 

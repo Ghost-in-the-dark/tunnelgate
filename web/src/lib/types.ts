@@ -67,6 +67,16 @@ export interface MfaStatus {
   recovery_codes_remaining: number
 }
 
+/** 200 body of GET /api/auth/pin and the setup/verify/change routes. */
+export interface PinStatus {
+  configured: boolean
+  mfa_enabled: boolean
+  recently_verified: boolean
+  reuse_seconds: number
+  locked: boolean
+  locked_until: string | null
+}
+
 /** 200 body of POST /api/auth/mfa/totp/setup. qr_svg is a data:image/svg+xml URI. */
 export interface TotpSetup {
   secret: string
@@ -299,6 +309,8 @@ export interface PanelConfig {
   poll_interval_seconds: number
   proxy_driver: string
   version: string
+  /** How long a verified PIN unlocks console/LuCI opens (TUNNELGATE_PIN_REUSE_SECONDS). */
+  pin_reuse_seconds: number
 }
 
 export interface Stats {

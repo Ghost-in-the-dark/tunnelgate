@@ -8,6 +8,61 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.11.0] - 2026-12-29
+
+### Added
+
+- **Per-user PIN step-up for console and LuCI.** Opening a console or a router's LuCI now
+  requires the account to have MFA enrolled and a per-user 6-digit PIN, entered within the
+  reuse window. The PIN is a step-up on top of the panel session (the session still signs the
+  caller in; the panel sign-in flow is unchanged), hashed with scrypt in the new `user_pins`
+  table. New routes `GET /api/auth/pin`, `POST /api/auth/pin/setup`, `POST /api/auth/pin/verify`
+  and `POST /api/auth/pin/change`; setup and change re-check the account password, and an
+  account without MFA gets `403 mfa_required`. Five consecutive wrong PINs lock it for five
+  minutes (`423 pin_locked`), and verify is limited to 10 attempts per minute per IP and per
+  user. Every step is audited as `auth.pin_set`, `auth.pin_changed`, `auth.pin_verified` or
+  `auth.pin_failed`.
+- **Configurable PIN reuse window.** `TUNNELGATE_PIN_REUSE_SECONDS` (default 60, `0` asks on
+  every open, capped at 3600 by a validator) controls how long a verified PIN unlocks the next
+  console/LuCI open. The effective value is exposed as `pin_reuse_seconds` in
+  `GET /api/v1/config` and `PinStatusOut.reuse_seconds`.
+- **PIN card in Settings → Account and the `/pin` step-up page.** The account card shows
+  whether a PIN exists, whether the reuse window is open, and offers Set PIN / Change PIN.
+  Opening a console or LuCI with a missing, stale or locked PIN (or without MFA) sends the
+  browser to `/pin` with the router and return path, which runs setup or verification and
+  returns to the open that was asked for.
+
+### Fixed
+
+- **LuCI `cgi-download`/`cgi-exec` calls now authorize and do not 502 through the gateway.**
+  LuCI's graph downloads and the package manager (`/cgi-bin/cgi-download`, `cgi-exec`) failed
+  because the agent's rpcd session had no `cgi-io` scope, and uhttpd's `Content-Length` plus
+  `Transfer-Encoding: chunked` reply was rejected by nginx 1.23+ as a 502. The agent now grants
+  only the four `cgi-io` tuples LuCI needs (`download:read`, `exec:read`, `upload:write`,
+  `backup:read`) on new sessions and completes a live stored session in place; nginx asks
+  `/cgi-bin/cgi-*` over HTTP/1.0 in both subdomain and path mode; LuCI's CSP allows `blob:` for
+  graph images. `docs/INSTALL_ROUTER.md` now names agent 1.4.
+- **The row action menu is no longer clipped inside scrolling cards.** `ActionMenu` renders
+  in a portal with fixed positioning and flips/clamps to stay inside the viewport, so the last
+  row's menu in Settings → Users is reachable.
+
+### Changed
+
+- The router agent is at `CLIENT_VERSION` 1.4. Agents 1.1 and newer pick it up through the
+  normal self-update on the next heartbeat; older agents still need the installer re-run.
+- `GET /__tg/auth` also requires MFA+PIN for the panel-session credential; the `tg_luci`
+  router-cookie path only requires MFA and a configured PIN, because that cookie was minted
+  after a verified PIN and must not break when the reuse window lapses.
+
+### Upgrade notes
+
+- New table `user_pins` is created by `init-db` / startup `create_all`; no `ALTER TABLE` is
+  required.
+- Existing accounts must enrol MFA and set a 6-digit PIN under Settings → Account before they
+  can open a console or a router's LuCI. Panel sign-in itself does not change.
+- Router agents 1.1–1.3 self-update to 1.4 on the next heartbeat; no installer re-run is
+  needed for the cgi-io and graph fixes.
+
 ## [1.10.0] - 2026-12-25
 
 ### Added

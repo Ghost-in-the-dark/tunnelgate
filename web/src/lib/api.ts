@@ -32,6 +32,7 @@ import type {
   LoginResult,
   MfaStatus,
   PasskeyOptions,
+  PinStatus,
   RecoveryCodesResult,
   Role,
   Router,
@@ -77,6 +78,14 @@ export class ApiError extends Error {
 
 /** 429 with no Retry-After still needs a sane countdown. */
 export const DEFAULT_RETRY_AFTER = 30
+
+/** Error codes that mean the account must complete MFA/PIN on the /pin screen before an open. */
+export const PIN_BLOCK_CODES = new Set([
+  'mfa_required',
+  'pin_not_set',
+  'pin_required',
+  'pin_locked',
+])
 
 const CSRF_HEADER = 'X-CSRF-Token'
 // The cookie the server writes in the same response as the session cookie. Its value is the
@@ -317,6 +326,18 @@ export const api = {
   recoveryRegenerate: (password: string) =>
     request<RecoveryCodesResult>('/api/auth/mfa/recovery/regenerate', { method: 'POST', body: { password } }),
 
+  // per-user PIN (console and LuCI step-up) --------------------------
+  pinStatus: (signal?: AbortSignal) => request<PinStatus>('/api/auth/pin', { signal }),
+
+  pinSetup: (password: string, pin: string) =>
+    request<PinStatus>('/api/auth/pin/setup', { method: 'POST', body: { password, pin } }),
+
+  pinVerify: (pin: string) =>
+    request<PinStatus>('/api/auth/pin/verify', { method: 'POST', body: { pin } }),
+
+  pinChange: (password: string, pin: string) =>
+    request<PinStatus>('/api/auth/pin/change', { method: 'POST', body: { password, pin } }),
+
   registerPasskeyOptions: (password: string) =>
     request<PasskeyOptions>('/api/auth/mfa/passkeys/register/options', {
       method: 'POST',
@@ -458,6 +479,18 @@ export function friendlyMessage(err: unknown): string {
       return 'An authenticator app is already set up for this account.'
     case 'passkey_exists':
       return 'This passkey is already registered.'
+    case 'mfa_required':
+      return err.message || 'Set up two-factor authentication before using a PIN.'
+    case 'pin_not_set':
+      return 'No PIN is set for this account yet. Set a 6-digit PIN, then open the console or LuCI again.'
+    case 'pin_required':
+      return 'Enter your 6-digit PIN to continue.'
+    case 'pin_incorrect':
+      return 'That PIN is not correct. Try again.'
+    case 'pin_already_set':
+      return 'A PIN is already set for this account. Change it instead of setting it again.'
+    case 'pin_locked':
+      return err.message || 'Too many wrong PIN attempts. Try again later.'
     case 'rate_limited':
       return `Too many attempts. Try again in ${err.retryAfter ?? DEFAULT_RETRY_AFTER} seconds.`
     case 'csrf_failed':

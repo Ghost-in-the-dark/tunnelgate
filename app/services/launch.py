@@ -117,6 +117,22 @@ def panel_login_url(settings, slug: str | None, target: str = "/") -> str:
     return f"{public_origin(settings)}/login?" + urlencode(query)
 
 
+def panel_pin_url(settings, slug: str | None, target: str = "/", reason: str | None = None) -> str:
+    """Where a browser is sent when an open needs a PIN (or MFA first) before continuing.
+
+    The panel `/pin` page finishes the hand-off by sending the browser back through
+    `/__tg/launch` with the same `router` and `next`, so the operator ends up in LuCI.
+    """
+    from .proxy import public_origin
+
+    query: dict[str, str] = {"next": target}
+    if slug:
+        query["router"] = slug
+    if reason:
+        query["reason"] = reason
+    return f"{public_origin(settings)}/pin?" + urlencode(query)
+
+
 def slug_from_path(raw: str | None) -> str | None:
     """The router slug in a path-mode request path: "/<slug>/cgi-bin/luci" -> "<slug>".
 

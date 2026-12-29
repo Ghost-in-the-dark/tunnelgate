@@ -36,6 +36,7 @@ These come from the project rules and each one is visible in the interface:
 | Route | Purpose | Primary action |
 |---|---|---|
 | `/login` | sign in | Sign in |
+| `/pin` | PIN step-up for a console or LuCI open (`?next=`, `?router=`, `?reason=`) | Set or enter PIN |
 | `/hosts` | fleet list + health at a glance | Add router |
 | `/routers/new?step=N&id=…` | four-step install wizard | Continue → Create and show command → Watch for connection |
 | `/routers/:id` with `?tab=` overview, install, audit or settings | one router | Open LuCI / Console / Rotate key |
@@ -85,6 +86,13 @@ message (offer step 1 again) are handled on both steps.
 runs the WebAuthn prompt without a password. Browsers without WebAuthn or without a
 secure context see an inline explanation (HTTPS or localhost is required) instead of a
 dead button.
+
+**PIN step-up** - `/pin` is a gate page behind the panel session. It shows
+why it was reached (`reason`: `mfa_required`, `pin_not_set`, `pin_required`,
+`pin_locked`), sends an account without MFA to Settings, asks a first-time account for
+its password plus a 6-digit PIN, and otherwise asks for the PIN. On success it returns to
+the `next` path, or re-enters `/__tg/launch` when a `router` slug was given. It is
+linked from the console page, the hosts row menu and the LuCI open flow.
 
 **Keep this device signed in** - after any successful sign-in (password, second factor or
 passkey) a small modal asks whether to keep this device signed in for
@@ -225,6 +233,10 @@ code), enable/disable and regenerate-recovery-codes actions, plus the passkey li
 (name, added, last used) with add and remove. Every sensitive action re-asks for the
 current password in a modal; the recovery codes are shown once after TOTP enrolment and
 cannot be dismissed by clicking the backdrop.
+Below it sits the **PIN** card: it says whether the account has a 6-digit PIN, whether
+the reuse window is currently open and how long it lasts (the configured
+`reuse_seconds`), and offers **Set PIN** (password + new PIN) or **Change PIN**. An
+account without MFA sees a note to enrol a factor first.
 **Users** (admin only) - table with role, status, last sign-in, per-row menu to
 edit, disable or delete; your own row cannot disable or delete itself, and the
 menu says why.

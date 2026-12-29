@@ -492,6 +492,19 @@ def render_nginx(routes: list[RouteSpec], settings) -> str:
                 "        # Long-polling ubus calls and streamed output must not be buffered.",
                 "        proxy_buffering         off;",
                 "        proxy_request_buffering off;",
+                "",
+                "        # cgi-io (cgi-download, cgi-exec, ...) sends its own Content-Length and",
+                "        # uhttpd adds Transfer-Encoding: chunked for an HTTP/1.1 client. nginx",
+                "        # 1.23+ rejects a reply with both as a 502, so ask over HTTP/1.0 here",
+                "        # and keep 1.1 for everything else. auth_request, the cookie header and",
+                "        # the response headers are inherited from this location; proxy_pass is",
+                "        # restated because a longer prefix location replaces the parent value.",
+                "        location /cgi-bin/cgi- {",
+                "            proxy_pass http://"
+                + f"{spec.bind_address}:{spec.port}"
+                + "/cgi-bin/cgi-;",
+                "            proxy_http_version 1.0;",
+                "        }",
                 "    }",
                 "",
                 # The vhost terminates TLS and holds nothing but this one router, so the
@@ -522,7 +535,7 @@ LUCI_CSP = (
     "default-src 'self'; "
     "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
     "style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: blob:; "
     "font-src 'self' data:; "
     "connect-src 'self' ws: wss:; "
     "frame-ancestors 'self'; "
@@ -900,6 +913,23 @@ def _path_router_locations(
                 # "Loading view...". These are the same headers with a policy written
                 # for the application actually being served.
                 *_luci_response_headers(inner),
+                "",
+                inner + "# cgi-io (cgi-download, cgi-exec, ...) sends its own Content-Length and",
+                inner + "# uhttpd adds Transfer-Encoding: chunked for an HTTP/1.1 client. nginx",
+                inner + "# 1.23+ rejects a reply with both as a 502, so ask over HTTP/1.0 here",
+                inner + "# and keep 1.1 for everything else. The gate and the headers above are",
+                inner + "# inherited; the variables the gate reads are not, so they are set again.",
+                inner + "location " + prefix + "/cgi-bin/cgi- {",
+                inner + "    set $tg_router '" + spec.router_id + "';",
+                inner + "    set $tg_slug '" + spec.slug + "';",
+                inner
+                + "    proxy_pass http://"
+                + spec.bind_address
+                + ":"
+                + str(spec.port)
+                + "/cgi-bin/cgi-;",
+                inner + "    proxy_http_version 1.0;",
+                inner + "}",
                 indent + "}",
                 "",
             ]

@@ -1191,11 +1191,11 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.4")
+    bundle = _test_bundle("1.5")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.4",
+            "version": "1.5",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": hashlib.sha256(bundle).hexdigest(),
         }
@@ -1204,7 +1204,7 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uci_options(config)["client_version"] == "1.4"
+    assert uci_options(config)["client_version"] == "1.5"
     assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
     assert "tunnel not restarted" in result.stderr
     assert any(c["path"].endswith("/agent-update") for c in panel.calls)
@@ -1217,11 +1217,11 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.4")
+    bundle = _test_bundle("1.5")
     panel.bundle = bundle
     panel.desired = {
         "agent_update": {
-            "version": "1.4",
+            "version": "1.5",
             "url": panel.url + "/api/v1/routers/r-test001/agent-update",
             "sha256": "0" * 64,
         }
@@ -1232,7 +1232,7 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "checksum mismatch" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.3"
+    assert uci_options(config)["client_version"] == "1.4"
 
 
 # ---------------------------------------------------------------------------------------
@@ -3402,3 +3402,61 @@ def test_heartbeat_rejects_a_malformed_ssh_endpoint(ssh_installed, tmp_path: Pat
     assert result.returncode == 0, result.stdout + result.stderr
     assert "port is not a number" in result.stderr
     assert uci_options(config)["ssh_host"] == "192.168.50.10"
+
+
+def test_the_minted_luci_session_can_use_cgi_io(tmp_path: Path) -> None:
+    """Without the cgi-io scope every cgi-download and cgi-exec request is a 403."""
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, log, _state = _luci_fake_ubus(tmp_path)
+    with _LuciPanel() as panel:
+        _heartbeat_config(tmp_path, panel.url)
+        result, _config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    cgi_grants = [c for c in calls if "session grant" in c and '"scope":"cgi-io"' in c]
+    assert len(cgi_grants) == 1, calls
+    # Never rpcd's wildcard pair: cgi-io also exposes upload and backup, and a narrow
+    # tuple grant is what cgi-download/cgi-exec/cgi-upload/cgi-backup actually check.
+    assert '["download","read"]' in cgi_grants[0], cgi_grants
+    assert '["exec","read"]' in cgi_grants[0], cgi_grants
+    assert '["upload","write"]' in cgi_grants[0], cgi_grants
+    assert '["backup","read"]' in cgi_grants[0], cgi_grants
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_live_luci_session_gains_cgi_io_only_when_missing(tmp_path: Path, allowed: bool) -> None:
+    """A session from an older agent is fixed in place rather than re-minted."""
+    sid = "1" * 32
+    acl = _luci_acl_dir(tmp_path)
+    ubus_env, log, _state = _luci_fake_ubus(tmp_path, f"{sid} {'a' * 32}\n")
+    # The shared stub has no "session access", so answer that one here.
+    stub = tmp_path / "fake-ubus" / "ubus"
+    stub.rename(stub.with_name("ubus-real"))
+    answer = "true" if allowed else "false"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '*"session access "*)\n'
+        '    printf "%s\\n" "$*" >>"$TG_FAKE_UBUS_LOG"\n'
+        f"    echo '{{\"access\": {answer}}}'\n"
+        "    exit 0 ;;\n"
+        "esac\n"
+        'exec "${0%/*}/ubus-real" "$@"\n'
+    )
+    stub.chmod(0o755)
+    with _LuciPanel() as panel:
+        _heartbeat_config(tmp_path, panel.url, luci_sid=sid)
+        result, _config, _env = _run_luci_heartbeat(tmp_path, panel, acl, ubus_env)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    assert any("session access" in c for c in calls), calls
+    assert not any("session create" in c for c in calls), calls
+    grants = [c for c in calls if "session grant" in c]
+    assert len(grants) == (0 if allowed else 1), calls
+    assert all('"scope":"cgi-io"' in c for c in grants), calls
+    for c in grants:
+        assert '["download","read"]' in c, c
+        assert '["exec","read"]' in c, c
+        assert '["upload","write"]' in c, c
+        assert '["backup","read"]' in c, c
+    assert panel.calls[0]["luci_session"] == sid

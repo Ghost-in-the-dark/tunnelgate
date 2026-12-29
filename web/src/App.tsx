@@ -29,6 +29,7 @@ const RouterDetailPage = lazy(() =>
 const ConsolePage = lazy(() => import('./pages/Console').then((m) => ({ default: m.ConsolePage })))
 const AuditPage = lazy(() => import('./pages/Audit').then((m) => ({ default: m.AuditPage })))
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })))
+const PinPage = lazy(() => import('./pages/Pin').then((m) => ({ default: m.PinPage })))
 
 /**
  * One GET /api/auth/me before the first protected render. Without it every
@@ -155,6 +156,14 @@ export function App() {
       <Suspense fallback={<PageFallback />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route
+            path="/pin"
+            element={
+              <RequireAuth>
+                <PinPage />
+              </RequireAuth>
+            }
+          />
 
           <Route
             element={

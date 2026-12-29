@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, api, friendlyMessage } from '../lib/api'
+import { ApiError, PIN_BLOCK_CODES, api, friendlyMessage } from '../lib/api'
 import type { Router } from '../lib/types'
 import { useAuth, useDebounced, useLocalStorage, useNow } from '../lib/hooks'
 import { cn } from '../lib/cn'
@@ -187,6 +187,13 @@ export function HostsPage() {
       navigate(`/routers/${encodeURIComponent(id)}/console`)
     },
     onError: (err, id) => {
+      const next = `/routers/${encodeURIComponent(id)}/console`
+      // A PIN/MFA step-up refusal is answered by the /pin screen, which runs the check and
+      // then returns to the console page the operator actually asked for.
+      if (err instanceof ApiError && PIN_BLOCK_CODES.has(err.code)) {
+        navigate(`/pin?next=${encodeURIComponent(next)}&reason=${encodeURIComponent(err.code)}`)
+        return
+      }
       // A router whose key is not installed yet (or that just went offline) cannot open a
       // shell, but the console page is where the gate explains that and offers "Prepare
       // console". Navigating there is more useful than a toast that leaves the operator stuck.
@@ -194,7 +201,7 @@ export function HostsPage() {
         err instanceof ApiError &&
         ['console_no_key', 'console_not_installed', 'console_offline', 'console_disabled', 'console_not_ready'].includes(err.code)
       ) {
-        navigate(`/routers/${encodeURIComponent(id)}/console`)
+        navigate(next)
         return
       }
       toast.error(friendlyMessage(err))

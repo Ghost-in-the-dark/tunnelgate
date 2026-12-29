@@ -252,8 +252,51 @@ WebAuthn's relying-party ID and expected origin come from `TUNNELGATE_PUBLIC_URL
 origin the panel is served from); the browser must reach the panel over HTTPS (WebAuthn requires
 a secure context, `localhost` excepted).
 
+### Per-user PIN (console and LuCI step-up)
+
+Opening a console or a router's LuCI requires a 6-digit PIN the signed-in account sets for itself.
+The PIN is a step-up check on top of the panel session: the session still authenticates the caller,
+and the PIN is asked for again after the configured reuse window (`TUNNELGATE_PIN_REUSE_SECONDS`,
+60 s by default; `0` asks every time, `3600` is the maximum). An account without MFA enrolled cannot
+set a PIN - the second factor comes first (`403 mfa_required`). All four routes need a session, and
+the mutating ones need CSRF as well (`403 csrf_failed`).
+
+| Route | Body | Result |
+|---|---|---|
+| `GET /api/auth/pin` | — | `200` `PinStatusOut` |
+| `POST /api/auth/pin/setup` | `{password, pin}` | `200` `PinStatusOut` |
+| `POST /api/auth/pin/verify` | `{pin}` | `200` `PinStatusOut` |
+| `POST /api/auth/pin/change` | `{password, pin}` | `200` `PinStatusOut` |
+
+`PinStatusOut` = `{"configured": true, "mfa_enabled": true, "recently_verified": true,
+"reuse_seconds": 60, "locked": false, "locked_until": null}` (the default `reuse_seconds`; it
+mirrors the effective `TUNNELGATE_PIN_REUSE_SECONDS`). `pin` must be exactly six digits
+(`422 validation_error` otherwise); `password` is the account's current password and is rechecked
+before every setup or change (`403 invalid_credentials`).
+
+`setup` refuses an existing PIN with `409 pin_already_set`, and refuses an account without a second
+factor with `403 mfa_required`. `change` refuses an account with no PIN (`409 pin_not_set`) and
+clears any lockout. `verify` opens the reuse window; five consecutive wrong PINs lock the PIN for
+five minutes (`423 pin_locked`, `Retry-After`) and the endpoint is rate limited to 10 attempts per
+minute per IP and per user (`429 rate_limited`); a wrong PIN is `403 pin_incorrect`. Success audits
+`auth.pin_verified`; failures audit `auth.pin_failed` with `outcome: denied`, setup audits
+`auth.pin_set`, change audits `auth.pin_changed`.
+
+The enforcement points share `app/services/pin.py::pin_requirement`:
+
+* `GET /__tg/launch` - an opener without MFA (`403 mfa_required`), without a PIN (`403
+  pin_not_set`), outside the reuse window (`403 pin_required`) or locked (`403 pin_locked`) gets
+  that error; a browser navigation instead gets a `303` to `<panel>/pin?router=<slug>&next=<path>&reason=<code>`.
+* `GET /__tg/auth` - the panel-session path applies the same requirement and fails closed with the
+  identical `401 not_authenticated` body (no oracle); the `tg_luci` router-cookie path only checks
+  that MFA and a PIN exist, because that cookie was minted after a verified PIN.
+* `POST /api/v1/routers/{id}/console/start` - after the role/access checks, an opener in the same
+  states gets `403 mfa_required` / `403 pin_not_set` / `403 pin_required` / `403 pin_locked`, audited
+  as `console.start` with `outcome: denied` and `detail.error`.
+
 ---
 
+---
 ## Per-router access (grants)
 
 Every router endpoint, the LuCI gate and the console check the same rule, implemented once in
@@ -655,7 +698,10 @@ Opens the SSH connection (this is the reachability check) and mints a one-time t
 ```
 
 Ticket: 30 s TTL, single use, bound to (router_id, user_id, client IP). Rate limited to
-10 starts/minute per user. `403` for `viewer`.
+10 starts/minute per user. `403` for `viewer`. An operator without MFA
+(`403 mfa_required`), without a PIN (`403 pin_not_set`), outside the configured PIN reuse window
+(`403 pin_required`) or with a locked PIN (`403 pin_locked`) is refused here before any SSH
+dial is attempted, and the refusal is audited as `console.start` with `outcome: denied`.
 
 The dial performs the host key check, so the failures below are the ones an operator will
 actually see:
@@ -778,7 +824,8 @@ Actions: `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password`, `aut
 `auth.mfa_totp_disabled`, `auth.mfa_recovery_regenerated`, `auth.passkey_challenge`,
 `auth.passkey_registered`, `auth.passkey_deleted`,
 `settings.agent_endpoint.save`,
-`settings.agent_endpoint.reset`, `settings.agent_endpoint.test`.
+`settings.agent_endpoint.reset`, `settings.agent_endpoint.test`,
+`auth.pin_set`, `auth.pin_changed`, `auth.pin_verified`, `auth.pin_failed`.
 
 `settings.agent_endpoint.test` is written with `outcome: "error"` when the probe failed even
 though the request itself was allowed (the same convention `console.start` uses when the SSH
@@ -1030,11 +1077,11 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.10.0",
+"version": "1.11.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},
- "agent_endpoint_testable": true}
+ "agent_endpoint_testable": true, "pin_reuse_seconds": 60}
 ```
 
 The two URLs answer different questions and are deliberately not the same field:
@@ -1094,6 +1141,9 @@ GET /__tg/launch?router=office-ap&next=/cgi-bin/luci
   **single use**, and bound to *(router, user, target path)*. Only its SHA-256 is stored, in
   memory, so a restart drops hand-offs in flight.
 * `404 router_not_found` for an unknown or revoked router.
+* The account needs MFA enrolled and a recently verified 6-digit PIN (see the PIN section above):
+  otherwise `403 mfa_required` / `pin_not_set` / `pin_required` / `pin_locked`, and a browser
+  navigation is redirected `303` to `<panel>/pin?router=<slug>&next=<path>&reason=<code>`.
 * Audits `luci.launch` with `detail: {"next": "<sanitised path>"}`.
 
 This is the URL the SPA's "Open LuCI" and "Public route" controls follow, and the one the login
@@ -1155,8 +1205,13 @@ and `sysauth_https` cookies (only cookie-safe characters pass through; anything 
 dropped), so the operator can still log in to LuCI directly. The header never carries
 `tg_session` and is a subrequest-only response header - the browser never sees it.
 
+The panel-session credential also requires MFA enrolled and a PIN verified within the last
+`Settings.pin_reuse_seconds` / `TUNNELGATE_PIN_REUSE_SECONDS` (default 60, implemented in `app/services/pin.py`); the `tg_luci` router-cookie credential requires the MFA/PIN
+rows to exist but not a fresh verification, because that cookie was minted after one. Either way
+the refusal is the same `401 not_authenticated` body.
+
 It fails closed: an unknown router, a disabled account, a forged signature, a cookie for a
-different router, and a **router the caller was not granted** all produce the same `401`.
+different router, a missing or stale PIN, and a **router the caller was not granted** all produce the same `401`.
 That last one matters: a viewer is refused with the identical body an unauthenticated caller
 gets, so the status code and message never reveal whether a router id exists. Both responses
 carry `Cache-Control: no-store`.

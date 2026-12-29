@@ -45,6 +45,7 @@ from ..security import RateLimiter
 from ..services import console as console_service
 from ..services.access import require_router_access
 from ..services.audit import record as audit_record
+from ..services.pin import MFA_REQUIRED, PIN_LOCKED, PIN_NOT_SET, PIN_REQUIRED, pin_requirement
 
 log = logging.getLogger("tunnelgate.api.console")
 
@@ -57,6 +58,13 @@ CONSOLE_START_WINDOW = 60
 START_LIMITER = RateLimiter(limit=CONSOLE_START_LIMIT, window_seconds=CONSOLE_START_WINDOW)
 
 CONSOLE_ROLES = ("admin", "operator")
+
+_PIN_MESSAGES = {
+    MFA_REQUIRED: "Set up two-factor authentication before opening a console",
+    PIN_NOT_SET: "Set a PIN before opening a console",
+    PIN_REQUIRED: "Enter your PIN to open a console",
+    PIN_LOCKED: "Too many wrong PIN attempts; try again later",
+}
 
 
 # --------------------------------------------------------------------------- helpers
@@ -183,6 +191,23 @@ async def start_console(
     # that a future CONSOLE_ROLES widening cannot hand an operator-role change access to every
     # router on its own - the grant table stays the only thing that says WHICH routers.
     item = _get_router(db, router_id, user)
+
+    # PIN step-up for the console: MFA enrolled, PIN set, and a PIN entry within the reuse
+    # window. Checked before any console key/probe work so an unverified account cannot use
+    # console/start as a provisioning or existence probe.
+    pin_problem = pin_requirement(db, user, reuse_seconds=settings.pin_reuse_seconds)
+    if pin_problem is not None:
+        _audit_start(
+            db,
+            item,
+            user,
+            ip=ip,
+            user_agent=user_agent,
+            outcome="denied",
+            detail={"error": pin_problem},
+        )
+        db.commit()
+        raise ApiError(403, pin_problem, _PIN_MESSAGES[pin_problem])
 
     if not settings.console_enabled:
         _audit_start(

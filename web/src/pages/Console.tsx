@@ -5,7 +5,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
-import { api, friendlyMessage, wsUrl } from '../lib/api'
+import { ApiError, PIN_BLOCK_CODES, api, friendlyMessage, wsUrl } from '../lib/api'
 import type { ConsoleInfo, ConsoleSession } from '../lib/types'
 import { useAuth, useCountdown } from '../lib/hooks'
 import { cn } from '../lib/cn'
@@ -208,6 +208,7 @@ function ConsoleGate({
 }) {
   const toast = useToast()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const copy = GATE_COPY[info.state === 'ready' ? 'disabled' : info.state]
 
@@ -217,6 +218,10 @@ function ConsoleGate({
       await api.consoleStart(routerId)
       toast.success('Console key created. The shell unlocks as soon as the router confirms the key.')
     } catch (err) {
+      if (err instanceof ApiError && PIN_BLOCK_CODES.has(err.code)) {
+        navigate(`/pin?next=${encodeURIComponent(`/routers/${routerId}/console`)}&reason=${encodeURIComponent(err.code)}`)
+        return
+      }
       // console_not_installed / console_offline are expected right after provisioning: the
       // key was just created and the router picks it up on its next heartbeat. The refetch
       // below moves the gate to the accurate state and the message explains what happens next.
@@ -293,6 +298,7 @@ function ConsoleTerminal({
   const wsRef = useRef<WebSocket | null>(null)
   const closingRef = useRef(false)
   const dataDisposableRef = useRef<{ dispose(): void } | null>(null)
+  const navigate = useNavigate()
 
   const [state, setState] = useState<LinkState>('idle')
   const [error, setError] = useState<string | null>(null)
@@ -406,6 +412,13 @@ function ConsoleTerminal({
     try {
       start = await api.consoleStart(routerId)
     } catch (err) {
+      // A missing/stale/locked PIN or MFA sends the operator through /pin, which runs the
+      // step-up and returns here; showing a terminal error instead would hide the way out.
+      if (err instanceof ApiError && PIN_BLOCK_CODES.has(err.code)) {
+        const next = `/routers/${encodeURIComponent(routerId)}/console`
+        navigate(`/pin?next=${encodeURIComponent(next)}&reason=${encodeURIComponent(err.code)}`)
+        return
+      }
       setState('error')
       const msg = friendlyMessage(err)
       setError(msg)
@@ -509,7 +522,7 @@ function ConsoleTerminal({
       }
       socket.send(new TextEncoder().encode(applied.data))
     })
-  }, [routerId, sendResize, onDisconnectToast])
+  }, [routerId, sendResize, onDisconnectToast, navigate])
 
   const toggleMod = useCallback((which: 'ctrl' | 'alt') => {
     setMods((prev) => {

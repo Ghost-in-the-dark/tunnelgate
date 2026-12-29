@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { cn } from '../lib/cn'
+import { menuPosition } from '../lib/menu'
 import { Icon } from './Icon'
 import type { IconName } from './Icon'
 
@@ -37,23 +39,53 @@ export function ActionMenu({
   const listRef = useRef<HTMLDivElement>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
   const menuId = useId()
+  /** Fixed viewport coordinates for the portalled popover. */
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
 
   useEffect(() => {
     if (!open) return
     const onDocDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false)
+      const target = e.target as Node
+      // The popover is portalled out of rootRef, so a click inside it is not a click
+      // outside the menu: without this check it would close before the item's onClick.
+      if (!rootRef.current?.contains(target) && !listRef.current?.contains(target)) setOpen(false)
     }
     document.addEventListener('mousedown', onDocDown)
     return () => document.removeEventListener('mousedown', onDocDown)
   }, [open])
 
-  // Flip the popover up when it would overflow the viewport.
-  const [flipUp, setFlipUp] = useState(false)
+  // Position the portalled popover against the trigger button, in viewport coordinates.
+  // Being a portal it cannot be clipped by a scrolling or overflow-hidden ancestor card
+  // (the users table in Settings is the case that exposed the clipping).
+  const place = () => {
+    const btn = btnRef.current
+    const list = listRef.current
+    if (!btn || !list) return
+    setPos(
+      menuPosition(btn.getBoundingClientRect(), list.getBoundingClientRect(), {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      }, align),
+    )
+  }
   useLayoutEffect(() => {
-    if (!open || !listRef.current) return
-    const rect = listRef.current.getBoundingClientRect()
-    setFlipUp(rect.bottom > window.innerHeight - 8)
-  }, [open])
+    if (!open) return
+    place()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, align])
+
+  // Keep the fixed popover pinned to its trigger while the page scrolls or resizes.
+  useEffect(() => {
+    if (!open) return
+    const onScroll = () => place()
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onScroll)
+    return () => {
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onScroll)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, align])
 
   const enabledIndexes = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0)
 
@@ -125,54 +157,57 @@ export function ActionMenu({
         {trigger ?? <Icon name="more" size={15} />}
       </button>
 
-      {open ? (
-        <div
-          ref={listRef}
-          id={menuId}
-          role="menu"
-          aria-label={label}
-          onKeyDown={onMenuKeyDown}
-          className={cn(
-            'absolute z-30 w-52 animate-pop-in overflow-hidden rounded border border-border bg-surface p-1 shadow-pop',
-            align === 'right' ? 'right-0' : 'left-0',
-            flipUp ? 'bottom-full mb-1' : 'top-full mt-1',
-          )}
-        >
-          {items.map((item, i) => (
-            <div key={item.label}>
-              {item.separatorBefore ? <div className="my-1 h-px bg-border" role="separator" /> : null}
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                disabled={item.disabled}
-                title={item.disabled ? item.disabledReason : undefined}
-                aria-describedby={item.disabled && item.disabledReason ? `${menuId}-r-${i}` : undefined}
-                onClick={() => {
-                  setOpen(false)
-                  item.onSelect()
-                }}
-                className={cn(
-                  'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors',
-                  item.disabled
-                    ? 'cursor-not-allowed text-faint'
-                    : item.danger
-                      ? 'text-danger hover:bg-danger/10'
-                      : 'text-text hover:bg-surface-2',
-                )}
-              >
-                {item.icon ? <Icon name={item.icon} size={13} className="shrink-0" /> : <span className="w-[13px]" />}
-                <span className="truncate">{item.label}</span>
-              </button>
-              {item.disabled && item.disabledReason ? (
-                <span id={`${menuId}-r-${i}`} className="sr-only">
-                  {item.disabledReason}
-                </span>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {open
+        ? createPortal(
+            <div
+              ref={listRef}
+              id={menuId}
+              role="menu"
+              aria-label={label}
+              onKeyDown={onMenuKeyDown}
+              style={pos ? { top: pos.top, left: pos.left } : undefined}
+              className={cn(
+                'fixed z-40 w-52 animate-pop-in overflow-hidden rounded border border-border bg-surface p-1 shadow-pop',
+                pos ? '' : 'invisible',
+              )}
+            >
+              {items.map((item, i) => (
+                <div key={item.label}>
+                  {item.separatorBefore ? <div className="my-1 h-px bg-border" role="separator" /> : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    disabled={item.disabled}
+                    title={item.disabled ? item.disabledReason : undefined}
+                    aria-describedby={item.disabled && item.disabledReason ? `${menuId}-r-${i}` : undefined}
+                    onClick={() => {
+                      setOpen(false)
+                      item.onSelect()
+                    }}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors',
+                      item.disabled
+                        ? 'cursor-not-allowed text-faint'
+                        : item.danger
+                          ? 'text-danger hover:bg-danger/10'
+                          : 'text-text hover:bg-surface-2',
+                    )}
+                  >
+                    {item.icon ? <Icon name={item.icon} size={13} className="shrink-0" /> : <span className="w-[13px]" />}
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                  {item.disabled && item.disabledReason ? (
+                    <span id={`${menuId}-r-${i}`} className="sr-only">
+                      {item.disabledReason}
+                    </span>
+                  ) : null}
+                </div>
+              ))}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   )
 }

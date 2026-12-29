@@ -281,6 +281,7 @@ function AccountTab() {
       </section>
 
       <MfaSection />
+      <PinSection />
     </div>
   )
 }
@@ -312,6 +313,158 @@ function StrengthMeter({ score }: { score: 0 | 1 | 2 | 3 | 4 }) {
         {labels[score]}
       </span>
     </div>
+  )
+}
+
+/* ------------------------------------------------------- pin */
+function PinSection() {
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const statusQuery = useQuery({ queryKey: ['pin'], queryFn: ({ signal }) => api.pinStatus(signal) })
+  const status = statusQuery.data
+  const mfaQuery = useQuery({ queryKey: ['mfa'], queryFn: ({ signal }) => api.mfaStatus(signal) })
+  const mfaEnabled = mfaQuery.data?.enabled ?? status?.mfa_enabled ?? false
+
+  const [editing, setEditing] = useState(false)
+  const [password, setPassword] = useState('')
+  const [pin, setPin] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [fieldError, setFieldError] = useState<{ password?: string; pin?: string; confirm?: string }>({})
+
+  const configured = status?.configured === true
+  const showForm = !configured || editing
+
+  const reset = () => {
+    setPassword('')
+    setPin('')
+    setConfirm('')
+    setError(null)
+    setFieldError({})
+  }
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      configured ? api.pinChange(password, pin) : api.pinSetup(password, pin),
+    onSuccess: () => {
+      reset()
+      setEditing(false)
+      toast.success(configured ? 'PIN changed.' : 'PIN set. Console and LuCI opens will ask for it.')
+      void queryClient.invalidateQueries({ queryKey: ['pin'] })
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.code === 'invalid_credentials') {
+        setFieldError({ password: 'Current password is incorrect.' })
+        return
+      }
+      setError(friendlyMessage(err))
+    },
+  })
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault()
+    const next: typeof fieldError = {}
+    if (!password) next.password = 'Enter your account password.'
+    if (!/^\d{6}$/.test(pin)) next.pin = 'The PIN must be exactly 6 digits.'
+    if (pin !== confirm) next.confirm = 'The two PINs do not match.'
+    setFieldError(next)
+    setError(null)
+    if (Object.keys(next).length > 0) return
+    mutation.mutate()
+  }
+
+  return (
+    <section className="tg-card p-3.5">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h2 className="text-xs font-medium text-text">PIN for console and LuCI</h2>
+          <p className="mt-0.5 text-2xs leading-relaxed text-muted">
+            A 6-digit PIN is asked for whenever you open a console or a router&apos;s LuCI. After a
+            correct entry it is reused for {status?.reuse_seconds ?? 60} seconds.
+          </p>
+        </div>
+        {configured && !editing ? (
+          <Button size="sm" variant="secondary" icon="key" onClick={() => { reset(); setEditing(true) }}>
+            Change PIN
+          </Button>
+        ) : null}
+      </div>
+
+      {statusQuery.isLoading ? (
+        <p className="mt-3 text-2xs text-muted">Checking PIN status…</p>
+      ) : !mfaEnabled ? (
+        <InlineAlert tone="info" className="mt-3">
+          Two-factor authentication must be enabled above before a PIN can be set. Once MFA is on,
+          come back here to choose your PIN.
+        </InlineAlert>
+      ) : showForm ? (
+        <form className="mt-3 space-y-3 border-t border-border pt-3" noValidate onSubmit={submit}>
+          {error ? <InlineAlert tone="danger">{error}</InlineAlert> : null}
+          <TextField
+            label="Account password"
+            name="pin_password"
+            markOptional={false}
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            error={fieldError.password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+          <TextField
+            label={configured ? 'New PIN' : 'New PIN'}
+            name="pin"
+            markOptional={false}
+            inputMode="numeric"
+            autoComplete="off"
+            required
+            placeholder="000000"
+            maxLength={6}
+            value={pin}
+            error={fieldError.pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/gu, '').slice(0, 6))}
+            hint="Exactly 6 digits. Five wrong entries lock the PIN for five minutes."
+          />
+          <TextField
+            label="Repeat PIN"
+            name="pin_confirm"
+            markOptional={false}
+            inputMode="numeric"
+            autoComplete="off"
+            required
+            placeholder="000000"
+            maxLength={6}
+            value={confirm}
+            error={fieldError.confirm}
+            onChange={(e) => setConfirm(e.target.value.replace(/\D/gu, '').slice(0, 6))}
+          />
+          <div className="flex justify-end gap-2">
+            {configured ? (
+              <Button size="sm" variant="ghost" onClick={() => { reset(); setEditing(false) }}>
+                Cancel
+              </Button>
+            ) : null}
+            <Button type="submit" size="sm" variant="primary" loading={mutation.isPending}>
+              {configured ? 'Change PIN' : 'Set PIN'}
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <div className="mt-3 flex items-center gap-2 border-t border-border pt-3">
+          <Icon name="check-circle" size={13} className="text-success" />
+          <span className="text-2xs text-text">A PIN is set.</span>
+          <span className="text-2xs text-muted">
+            {status?.locked
+              ? status.locked_until
+                ? `Locked until ${absoluteTime(status.locked_until)}.`
+                : 'Locked after too many wrong attempts.'
+              : status?.recently_verified
+                ? 'Verified recently - console and LuCI opens are unlocked for now.'
+                : 'It will be requested on your next console or LuCI open.'}
+          </span>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -2276,6 +2429,11 @@ function ConfigList({ config }: { config: PanelConfig }) {
       'Bootstrap TTL',
       config.bootstrap_ttl_minutes + ' min',
       'How long an install command stays valid.',
+    ],
+    [
+      'PIN reuse window',
+      config.pin_reuse_seconds + ' s',
+      'How long a verified console/LuCI PIN stays valid. Set by TUNNELGATE_PIN_REUSE_SECONDS (0 asks every time).',
     ],
     [
       'Poll interval',

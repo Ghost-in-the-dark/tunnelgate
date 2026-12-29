@@ -248,6 +248,7 @@ def create_app(settings: Settings | None = None, *, use_monitor: bool = True) ->
         launch,
         meta,
         mfa,
+        pin,
         users,
     )
     from .api import routers as routers_api
@@ -268,6 +269,7 @@ def create_app(settings: Settings | None = None, *, use_monitor: bool = True) ->
         gate,
         launch,
         mfa,
+        pin,
     ):
         app.include_router(mod.router)
 

@@ -392,6 +392,30 @@ class MfaChallenge(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+# ------------------------------------------------------------------- PIN for console/LuCI
+class UserPin(Base):
+    """The per-user numeric PIN that guards console and LuCI opens.
+
+    One row per account: the PIN is hashed with the same scrypt helper as passwords, never
+    stored in clear. `last_verified_at` is the short reuse window the gate reads: an operator
+    who proved the PIN within Settings.pin_reuse_seconds (TUNNELGATE_PIN_REUSE_SECONDS) may open another console or LuCI page without
+    retyping it. `failed_attempts` / `locked_until` implement per-user lockout so a 6-digit
+    code cannot be brute-forced through the verify endpoint. No row means the user has not set
+    a PIN yet - and the gate refuses protected opens with `pin_not_set`.
+    """
+
+    __tablename__ = "user_pins"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    pin_hash: Mapped[str] = mapped_column(String(255))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 # ------------------------------------------------------------------- passwordless LuCI
 class RouterLuciSession(Base):
     """The rpcd/ubus session an agent minted on the router for passwordless LuCI.

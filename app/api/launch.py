@@ -38,6 +38,7 @@ from ..services.launch import (
     issue_router_cookie,
     launch_url,
     panel_login_url,
+    panel_pin_url,
     router_cookie_names,
     router_cookie_path,
     safe_target,
@@ -45,10 +46,18 @@ from ..services.launch import (
     ticket_from_uri,
     verify_router_cookie,
 )
+from ..services.pin import MFA_REQUIRED, PIN_LOCKED, PIN_NOT_SET, PIN_REQUIRED, pin_requirement
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/__tg", tags=["internal"])
+
+_PIN_MESSAGES = {
+    MFA_REQUIRED: "Set up two-factor authentication before opening LuCI",
+    PIN_NOT_SET: "Set a PIN before opening LuCI",
+    PIN_REQUIRED: "Enter your PIN to open LuCI",
+    PIN_LOCKED: "Too many wrong PIN attempts; try again later",
+}
 
 
 def _redirect(url: str) -> RedirectResponse:
@@ -134,6 +143,16 @@ def mint_launch_ticket(
         if _prefers_html(request):
             return _redirect(panel_login_url(settings, item.slug, destination))
         raise ApiError(403, "forbidden", "You do not have access to this router")
+
+    # The PIN step-up: a ticket is the authorization the router cookie is minted from, so the
+    # operator has to have MFA enrolled, a PIN set and a recent PIN entry first. A browser is
+    # sent to the panel's /pin page, which returns here with the same router and next; an API
+    # caller gets a 403 with the code it can act on.
+    pin_problem = pin_requirement(db, user, reuse_seconds=settings.pin_reuse_seconds)
+    if pin_problem is not None:
+        if _prefers_html(request):
+            return _redirect(panel_pin_url(settings, item.slug, destination, pin_problem))
+        raise ApiError(403, pin_problem, _PIN_MESSAGES[pin_problem])
 
     ttl = max(1, int(settings.launch_ticket_ttl_seconds))
     ticket = TICKETS.issue(item.id, user.id, destination, ttl=float(ttl))

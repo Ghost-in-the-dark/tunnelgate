@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.10.0/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.10.0
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.11.0/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.11.0
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -1367,7 +1367,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.10.0
+  | sudo sh -s -- --ref v1.11.0
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1404,7 +1404,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.10.0
+git fetch --tags && git checkout v1.11.0
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema
@@ -1467,10 +1467,10 @@ online reconnect within one retry interval.
 
 ## Appendix - environment variables
 
-`app/config.py` defines 67 settings; every one is settable as
+`app/config.py` defines 68 settings; every one is settable as
 `TUNNELGATE_<UPPER_SNAKE_NAME>` (plus `TUNNELGATE_ENV_FILE`, which points pydantic at a
 different env file). `docs/CONFIGURATION.md` is the full reference: every setting, its default,
-and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 67 keys - the
+and the failure it prevents. `deploy/env/tunnelgate.env.example` lists the same 68 keys - the
 ones a normal install sets are active, the rest are commented at their defaults.
 
 Two things are worth knowing before you touch any of them:

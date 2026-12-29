@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.db import session_scope
 from app.models import AuditLog, RouterGrant, RouterLuciSession, User
 from app.security import hash_password
+from tests.conftest import provision_pin_mfa, provision_pin_mfa_for_username
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +21,13 @@ def _clear_luci_throttle():
     gate_api._LUCI_AUDIT.clear()
     yield
     gate_api._LUCI_AUDIT.clear()
+
+
+@pytest.fixture(autouse=True)
+def _provision_admin_pin(admin_client):
+    """The admin the api fixture signs in must have MFA and a recent PIN to pass the gate."""
+    provision_pin_mfa_for_username("admin")
+    return None
 
 
 def _login(client, username: str, password: str) -> str:
@@ -36,6 +44,9 @@ def _login(client, username: str, password: str) -> str:
     token = r.cookies.get(get_settings().csrf_cookie_name) or r.json().get("csrf_token")
     assert token, "login returned no CSRF token in the cookie or the body"
     client.headers[get_settings().csrf_header] = token
+    # The PIN/MFA gate is provisioned after the password login so the login itself stays a
+    # plain password login (the MFA challenge is enrolled by the MFA suite on purpose).
+    provision_pin_mfa_for_username(username)
     return token
 
 
@@ -304,6 +315,7 @@ def test_gate_accepts_the_router_cookie_without_a_panel_session(client, api, set
     """
     created = api.create_router("Launched")
     owner = _user("gate-launch-owner")
+    provision_pin_mfa(owner, recent=False)
     # The cookie proves WHICH router host the browser reached; the grant proves the viewer may
     # reach that router. Both are required now, which is the point: a viewer who mints a router
     # cookie through /__tg/launch must still be refused a router nobody granted them.
@@ -325,6 +337,7 @@ def test_gate_audits_a_router_cookie_open_as_such(client, api, settings):
     """The log has to say which credential was used: they have different blast radii."""
     created = api.create_router("Launched Audit")
     owner = _user("gate-launch-auditor")
+    provision_pin_mfa(owner, recent=False)
     _grant(owner, created["id"])
     client.cookies.clear()
 

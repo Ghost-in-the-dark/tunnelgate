@@ -269,6 +269,16 @@ clears its row. Both heartbeats in a run (the initial one and the `console_insta
 confirmation) carry the same id. The panel injects the id only for `admin`/`operator` and
 never for `viewer`; see `app/api/gate.py` and `app/api/heartbeat.py`.
 
+The panel now gates both entry points before any of this reaches the router: `GET /__tg/launch`
+and `POST /api/v1/routers/{id}/console/start` (and the proxy's `GET /__tg/auth`) refuse to open
+LuCI or a console for an account without MFA enrolled and a per-user PIN that was verified within
+the configured reuse window (default 60 s, `TUNNELGATE_PIN_REUSE_SECONDS`), or while the PIN is
+locked. This is enforced entirely on the panel (`app/services/
+pin.py`, `app/api/gate.py`, `app/api/launch.py`, `app/api/console.py`); the agent does not need to
+know about it and there is no heartbeat protocol change. The rpcd session the agent mints, the
+console key line and their restrictions above are unchanged - an operator reaches them only after
+the panel's MFA+PIN step.
+
 ```sh
 # ad-hoc check on the router
 ubus call session get '{"ubus_rpc_session":"<sid from uci get tunnelgate.main.luci_sid>"}'
@@ -301,7 +311,7 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 
 ### Self-update (agent 1.1+)
 
-`agent/install.sh` defines `CLIENT_VERSION` (currently `1.3`); the heartbeat reports it on
+`agent/install.sh` defines `CLIENT_VERSION` (currently `1.4`); the heartbeat reports it on
 every loop. When the panel ships a newer agent it adds `desired.agent_update` (`version`,
 `url`, `sha256`) to the heartbeat response. The heartbeat then downloads a deterministic
 tar.gz from `POST /api/v1/routers/{id}/agent-update` (same API token, JSON body), checks the

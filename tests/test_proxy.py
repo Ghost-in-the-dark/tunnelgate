@@ -928,7 +928,9 @@ def test_render_nginx_path_rewrites_luci_own_url_builder(db, settings, edge):
 
     # The rule must not pin the router-specific tail either: the same template has to work
     # for whatever path the router answers under.
-    assert "cgi-bin" not in block.split("_luci_env_rules")[0].split("router LuCI")[0]
+    rules = [line for line in block.splitlines() if line.strip().startswith("sub_filter ")]
+    assert rules
+    assert not any("cgi-bin" in line for line in rules)
 
     # A byte-level check on the rendered text: the doubled backslash really is there, so the
     # config nginx reads and the page LuCI serves agree on what to search for.
@@ -1968,3 +1970,29 @@ def test_the_behind_proxy_headers_are_not_duplicated_live(settings, tmp_path, mo
         )
         server.shutdown()
         server.server_close()
+
+
+def test_render_nginx_path_reaches_cgi_io_over_http_1_0(settings) -> None:
+    """uhttpd answers cgi-io with two length headers over HTTP/1.1, which nginx turns into 502."""
+    settings = _path_settings(settings)
+    spec = RouteSpec(router_id="rid-one", slug="edge-one", port=20001, bind_address="127.0.0.1")
+    block = render_nginx([spec], settings)
+
+    outer = block.index("location /edge-one/ {")
+    start = block.index("location /edge-one/cgi-bin/cgi- {")
+    assert outer < start, "must be nested, or it loses the gate and the inherited headers"
+    nested = block[start : block.index("}", start)]
+    assert "proxy_http_version 1.0;" in nested
+    assert "proxy_pass http://127.0.0.1:20001/cgi-bin/cgi-;" in nested
+    # set is not inherited by a nested location, and the gate reads both.
+    assert "set $tg_router 'rid-one';" in nested
+    assert "set $tg_slug 'edge-one';" in nested
+    # Everything else keeps HTTP/1.1, which WebSocket upgrades need.
+    assert "proxy_http_version 1.1;" in block[outer:start]
+
+
+def test_luci_csp_allows_blob_images(settings) -> None:
+    """luci-app-statistics shows its graphs as blob: images."""
+    settings = _path_settings(settings)
+    spec = RouteSpec(router_id="rid-one", slug="edge-one", port=20001, bind_address="127.0.0.1")
+    assert "img-src 'self' data: blob:;" in render_nginx([spec], settings)

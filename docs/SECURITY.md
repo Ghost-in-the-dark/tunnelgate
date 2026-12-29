@@ -288,6 +288,22 @@ while the UI still reported "ready".
   also when the request reached the panel over HTTPS from a trusted proxy
   (`X-Forwarded-Proto: https`, see §7) - so a panel published as `https://...` cannot quietly
   hand out a non-Secure session cookie because one setting was forgotten.
+* **Per-user PIN (step-up for console and LuCI).** Opening a console or a router's LuCI
+  requires a 6-digit PIN the account sets for itself (`app/services/pin.py`). It is a step-up
+  on top of the panel session, not a second sign-in: the session still authenticates the
+  caller, the PIN is re-asked after the configured reuse window (`TUNNELGATE_PIN_REUSE_SECONDS`,
+  60 s by default, `0` asks every time, capped at 3600), and the hash is scrypt like a
+  password (`user_pins.pin_hash`). The account must have MFA enrolled before a PIN can be
+  set (`403 mfa_required`), and the three enforcement points - `GET /__tg/auth`, `GET
+  /__tg/launch` and `POST /api/v1/routers/{id}/console/start` - share one rule
+  (`pin_requirement`): MFA first, then PIN exists, then recent/locked. Five consecutive wrong
+  PINs lock the PIN for five minutes; the verify endpoint is also rate limited to 10 attempts
+  per minute per IP and per user. Every PIN step is audited (`auth.pin_*`). The gate fails
+  closed with the same plain `401 not_authenticated` body for every missing factor, so it is
+  not an oracle. The `tg_luci` router-cookie path only requires MFA+PIN to exist, because the
+  cookie was minted after a verified PIN and LuCI subresources must not break when the reuse
+  window lapses; the PIN lockout still applies where a panel session opens. Browser
+  navigations that need a PIN are redirected to `/pin` with the router, target and reason.
 * **Cookie scope - do not set `TUNNELGATE_COOKIE_DOMAIN`.** Unset (the default) the cookie is
   host-only: only `panel.example.com` sends it, never `<slug>.<suffix>` and never
   `console.<suffix>`. That is load-bearing, not cosmetic. A *domain* cookie
@@ -681,6 +697,7 @@ Every mutation and every access to a router UI or shell is recorded:
 | Event | Written when |
 |---|---|
 | `auth.login` / `auth.login_failed` / `auth.logout` / `auth.password` / `auth.remember` | login attempts and session lifecycle (including the "keep this device signed in" extension) |
+| `auth.pin_set` / `auth.pin_changed` / `auth.pin_verified` / `auth.pin_failed` | per-user PIN setup, change, successful verify and refused entry/lockout/rate-limit |
 | `router.create` / `update` / `delete` / `rotate` / `script` | inventory changes |
 | `router.exchange` | a router consumed its bootstrap token (includes the IP) |
 | `luci.open` | an authenticated user hit a router vhost (throttled to 1/min/user/router) |
@@ -740,12 +757,13 @@ assumption).
 1. **A panel RCE can decrypt console keys** - they must be unsealed to be used. Tunnel keys are
    not affected (never stored).
 2. **scrypt parameters** are tuned for a login form, not for offline resistance (§6).
-3. **MFA is opt-in and not policy-enforced.** Accounts can enrol TOTP, passkeys and recovery
-   codes (§6); a password login for an account with a factor enrolled returns a challenge instead
-   of a session, and passkey-only sign-in is available without a password. There is no admin switch
-   to require MFA for a role, so an account that never enrols a factor still has a password-only
-   sign-in. WebAuthn depends on the browser (secure context required) and on
-   `TUNNELGATE_PUBLIC_URL` naming the public origin.
+3. **MFA is mandatory only for protected opens, not for the panel itself.** Accounts can enrol
+   TOTP, passkeys and recovery codes (§6); a password login for an account with a factor enrolled
+   returns a challenge instead of a session, and passkey-only sign-in is available without a
+   password. A password-only account can still sign in to the panel and read the router list; it
+   cannot open a console or LuCI until it enrols a factor and sets a PIN (§6). There is no admin
+   switch to require MFA for a role or for plain panel sign-in. WebAuthn depends on the browser
+   (secure context required) and on `TUNNELGATE_PUBLIC_URL` naming the public origin.
 4. **Per-router ACL is grant-based, not group-based.** `admin` and `operator` reach every
    router; a `viewer` reaches only the routers an admin has granted them (`router_grants`,
    `GET/PUT /api/v1/users/{user_id}/routers`). Groups remain labels, not authorisation

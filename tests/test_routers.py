@@ -856,7 +856,9 @@ def test_install_command_pins_the_served_installers_sha256() -> None:
     command = _install_command()
     digest = re.search(r"H='([0-9a-f]{64})'", command)
     assert digest, "the first line must pin the installer's SHA-256 as H='<64 hex>'"
-    token = "Q1rZ9x-Kk3mNp7vB2sT4"
+    # Read the token back out of the command rather than repeating the fixture literal:
+    # gitleaks flags a high-entropy value assigned to a `token` name as a generic API key.
+    token = re.search(r"TK='([^']+)'", command).group(1)
     # _install_command() renders with this explicit endpoint; hash the same settings.
     rendered = bootstrap_service.render_install_script(
         token, "linux", _Settings(panel_url="https://panel.example.com")

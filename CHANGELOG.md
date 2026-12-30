@@ -8,6 +8,35 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.11.1] - 2026-12-30
+
+### Added
+
+- **Failed sign-in summary on the Audit page.** `GET /api/v1/audit/failed-logins` (any
+  authenticated role, same access rule as the audit stream) aggregates refused password, MFA
+  and PIN attempts over `window_hours` (default 24, 1-168) from the existing
+  `auth.login_failed`, `auth.mfa_failed` and `auth.pin_failed` rows: counts per kind, refusal
+  reasons, the ten busiest source IPs with how many usernames each tried and the ten newest
+  attempts. Passwords are never included. The Audit page shows the same data in a **Failed
+  sign-ins** card with a 1 hour / 24 hours / 7 days window selector.
+- **Installer integrity is pinned on the router.** The install command returned on router
+  creation, key rotation and `GET /api/v1/routers/{id}/script` now carries the SHA-256 of the
+  exact rendered installer (`H='...'`). Before running it, the router checks `sha256sum` is
+  available and that the downloaded file matches, deleting the file and exiting on mismatch or
+  when `sha256sum` is missing. A truncated or substituted download no longer runs.
+
+### Fixed
+
+- **The checksum test no longer trips the gitleaks secret scan.** The fake high-entropy token
+  literal assigned to `token` in `tests/test_routers.py` was reported as a generic API key by
+  the GitHub Actions `secret scan (gitleaks)` job; the test now reads the token back from the
+  command it checks instead of repeating the literal, without widening the allowlist.
+
+### Upgrade notes
+
+- Panel-only release: no database changes, no agent changes (`CLIENT_VERSION` stays 1.4),
+  no new settings.
+
 ## [1.11.0] - 2026-12-29
 
 ### Added

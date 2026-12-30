@@ -836,6 +836,28 @@ dial fails): the row records what the panel found, not whether it was permitted 
 `luci.open` is throttled to at most one row per (user, router, minute) so a LuCI page with 40
 subresources does not create 40 rows.
 
+### `GET /api/v1/audit/failed-logins`
+
+Summary of **refused sign-ins** in the last `window_hours` (default 24, max 168): the three
+audit actions above that record a miss - `auth.login_failed`, `auth.mfa_failed` and
+`auth.pin_failed`. Same access rule as the audit stream: any authenticated role may read it,
+and it only aggregates rows the caller can already read from `GET /api/v1/audit`.
+
+```json
+{"window_hours": 24, "since": "2026-12-29T15:00:00Z", "total": 6,
+ "login_failed": 4, "mfa_failed": 1, "pin_failed": 1,
+ "unique_ips": 2, "unique_usernames": 2,
+ "reasons": {"bad_credentials": 3, "rate_limited": 1, "totp": 1, "pin_incorrect": 1},
+ "top_ips": [{"ip": "198.51.100.7", "attempts": 5, "usernames": 2, "last_seen": "..."}],
+ "recent": [{"id": 91, "ts": "...", "action": "auth.login_failed",
+             "actor_username": "admin", "ip": "198.51.100.7", "reason": "bad_credentials"}]}
+```
+
+`reasons` maps each refusal reason (the `reason` field of the audit row's `detail`, or `method`
+for a wrong TOTP/recovery/passkey code; `unknown` when the row carries neither) to its count.
+`top_ips` is the ten busiest source addresses, `recent` the ten newest refused attempts
+(newest first). Failed sign-ins never include the attempted password.
+
 ---
 
 ## Users *(admin only)*
@@ -1079,7 +1101,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.11.0",
+"version": "1.11.1",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},

@@ -165,7 +165,7 @@ delivered by heartbeat and revocable by rotation.
 | **CSRF that does not travel in a body** | The token is a cookie plus a header, both compared in constant time against the session row, so no API response hands it to a same-origin reader. |
 | **MFA that includes passwordless sign-in** | Accounts can enrol an authenticator app (TOTP), passkeys (WebAuthn) or both under Settings → Account. With a factor enrolled, the password step returns a challenge instead of a session; recovery codes cover a lost device. The login page also offers sign-in with only a username and a passkey. |
 | **PIN step-up for console and LuCI** | Opening a console or a router's LuCI requires MFA plus a per-user 6-digit PIN (set in Settings → Account, re-asked after `TUNNELGATE_PIN_REUSE_SECONDS`, 60 s by default). The enforcement is shared by the gate, the launch hand-off and `console/start`; browsers are sent to `/pin` to set or enter it. |
-| **Login throttling and a real audit trail** | Append-only, covering every access and mutation, with the actor, the address and the outcome. |
+| **Login throttling, refused-sign-in summary and a real audit trail** | Append-only, covering every access and mutation, with the actor, the address and the outcome. The Audit page's Failed sign-ins card groups refused password, MFA and PIN attempts by source IP, username and reason over 1 hour, 24 hours or 7 days. |
 | **Forwarded headers only from where you say** | `X-Forwarded-For` is believed only from `TUNNELGATE_TRUSTED_PROXIES` and read from the right, so rate limits and audit addresses cannot be forged by a header. When another proxy sits in front of this host's nginx (NPMplus, nginx-proxy-manager, ...), `--edge-proxy` makes nginx resolve the real client with `http_realip_module` first, so `client_ip` and the audit log record the client instead of the edge. |
 | **Two addresses per router** | `lan_ip` is the LAN address the router reports for itself (LAN `br-lan`, e.g. `192.168.50.150`); `client_ip` is the source address the panel observed. The router list and detail page show both, and the LAN IP is never used for routing or security decisions. |
 | **Your stack, not ours** | nginx **or** Caddy as the proxy driver, SQLite **or** PostgreSQL, Docker Compose **or** systemd. |
@@ -267,7 +267,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.11.0
+  | sudo sh -s -- --ref v1.11.1
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes

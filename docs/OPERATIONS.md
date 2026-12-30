@@ -329,6 +329,7 @@ ls -dt /var/backups/tunnelgate/update-* | tail -n +6 | xargs -r rm -rf   # keep 
 | `ports_free` | `/api/v1/stats` | < 50 |
 | panel `/api/v1/health` | probe | 2 consecutive failures |
 | `auth.login_failed` rate | audit | > 20/min from one IP |
+| refused sign-ins (password, MFA, PIN) | Audit page **Failed sign-ins** card / `GET /api/v1/audit/failed-logins?window_hours=24` | a new source IP with repeated `bad_credentials` or `pin_incorrect`, or any burst |
 | `console.open` outside business hours | audit | per policy |
 | disk usage of `/var/lib/tunnelgate` | OS | > 80 % |
 

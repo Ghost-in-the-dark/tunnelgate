@@ -224,6 +224,13 @@ filter. The API has no outcome parameter, so the outcome dropdown filters the
 current page and an inline note says exactly that - the UI does not pretend.
 CSV export writes the rows currently on screen.
 
+At the top, the **Failed sign-ins** card (`GET /api/v1/audit/failed-logins`) groups
+refused password, MFA and PIN attempts over a selectable window (1 hour, 24 hours or
+7 days). It shows the total per kind, the refusal reasons, the ten busiest source IPs
+with how many usernames each tried, and the ten newest attempts. The same rows are
+still in the audit stream below; the card only groups them so a burst is visible
+without paging. Passwords are never recorded.
+
 ### 5.7 Settings
 
 **Account** - identity card with role, change-password form (current, new,

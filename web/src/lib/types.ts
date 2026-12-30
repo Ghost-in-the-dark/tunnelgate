@@ -244,6 +244,37 @@ export interface AuditListResponse {
   total: number
 }
 
+/** Refused sign-ins in one summary window, as returned by GET /api/v1/audit/failed-logins. */
+export interface FailedLoginSource {
+  ip: string | null
+  attempts: number
+  usernames: number
+  last_seen: string | null
+}
+
+export interface FailedLoginRecent {
+  id: number
+  ts: string | null
+  action: string
+  actor_username: string | null
+  ip: string | null
+  reason: string | null
+}
+
+export interface FailedLoginsSummary {
+  window_hours: number
+  since: string
+  total: number
+  login_failed: number
+  mfa_failed: number
+  pin_failed: number
+  unique_ips: number
+  unique_usernames: number
+  reasons: Record<string, number>
+  top_ips: FailedLoginSource[]
+  recent: FailedLoginRecent[]
+}
+
 export type AgentScheme = 'http' | 'https'
 
 /** Where the panel lives from its own point of view, and where it came from. */

@@ -466,6 +466,36 @@ class AuditListOut(BaseModel):
     total: int
 
 
+class FailedLoginRecentOut(BaseModel):
+    id: int
+    ts: str | None = None
+    action: str
+    actor_username: str | None = None
+    ip: str | None = None
+    reason: str | None = None
+
+
+class FailedLoginSourceOut(BaseModel):
+    ip: str | None = None
+    attempts: int
+    usernames: int
+    last_seen: str | None = None
+
+
+class FailedLoginsOut(BaseModel):
+    window_hours: int
+    since: str
+    total: int
+    login_failed: int
+    mfa_failed: int
+    pin_failed: int
+    unique_ips: int
+    unique_usernames: int
+    reasons: dict[str, int]
+    top_ips: list[FailedLoginSourceOut]
+    recent: list[FailedLoginRecentOut]
+
+
 class ConsoleStartOut(BaseModel):
     """Returned when the panel has dialled the router and is ready to hand out a ticket."""
 

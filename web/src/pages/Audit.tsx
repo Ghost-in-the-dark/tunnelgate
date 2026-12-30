@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import { useDebounced } from '../lib/hooks'
 import { pluralize } from '../lib/format'
 import { AuditTable } from '../components/AuditTable'
+import { FailedLoginsCard } from '../components/FailedLogins'
 import { TopBar } from '../components/AppShell'
 import { Button } from '../components/Button'
 import { Icon } from '../components/Icon'
@@ -128,6 +129,8 @@ export function AuditPage() {
             </Button>
           </div>
         </header>
+
+        <FailedLoginsCard />
 
         <div className="flex flex-wrap items-end gap-3 border-y border-border bg-surface/40 px-4 py-2.5">
           <TextField

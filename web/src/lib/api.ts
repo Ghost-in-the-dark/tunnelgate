@@ -22,6 +22,7 @@ import type {
   AgentEndpointResult,
   AgentEndpointTest,
   AuditListResponse,
+  FailedLoginsSummary,
   ConsoleInfo,
   ConsoleSessionList,
   ConsoleStart,
@@ -401,6 +402,13 @@ export const api = {
     params: { router_id?: string; action?: string; actor?: string; limit?: number; offset?: number } = {},
     signal?: AbortSignal,
   ) => request<AuditListResponse>('/api/v1/audit', { query: params, signal }),
+
+  /** Refused sign-ins (password, MFA and PIN) in the last `windowHours`. */
+  failedLogins: (windowHours?: number, signal?: AbortSignal) =>
+    request<FailedLoginsSummary>('/api/v1/audit/failed-logins', {
+      query: { window_hours: windowHours },
+      signal,
+    }),
 
   // users ------------------------------------------------------------
   listUsers: (signal?: AbortSignal) => request<{ items: User[]; total?: number } | User[]>('/api/v1/users', { signal }),

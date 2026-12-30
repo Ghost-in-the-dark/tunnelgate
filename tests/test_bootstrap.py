@@ -338,6 +338,11 @@ def test_exchange_rejects_a_used_token_even_for_the_same_router(api, client):
 def test_install_returns_503_when_the_agent_script_is_missing(api, client, monkeypatch):
     from app.services import bootstrap as bootstrap_service
 
+    # The token is minted through the API before the script disappears: since the install
+    # command now pins the SHA-256 of the rendered script, an unreadable script fails the
+    # minting request itself too (503 there, as asserted below).
+    created = api.create_router("No Script")
+
     monkeypatch.setattr(
         bootstrap_service,
         "load_install_script",
@@ -347,7 +352,6 @@ def test_install_returns_503_when_the_agent_script_is_missing(api, client, monke
             )
         ),
     )
-    created = api.create_router("No Script")
     r = client.get(
         "/api/v1/routers/install",
         headers={"X-Bootstrap-Token": created["bootstrap_token"]},

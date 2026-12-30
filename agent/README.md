@@ -123,8 +123,9 @@ because the status exists only in the progress output, and parses three spelling
 as 200, and the body is still validated, so a captive-portal page cannot pass as an exchange
 response.
 
-The panel hands out a command that fetches to a file, greps `TunnelGate router agent installer`
-and only then runs it - a 401 answers an empty body and `| sh` on it would be a silent success.
+The panel hands out a command that fetches to a file, greps `TunnelGate router agent installer`,
+checks the file's SHA-256 against the digest the command pins in `H`, and only then runs it - a
+401 answers an empty body and `| sh` on it would be a silent success.
 `install.sh` repeats that check on itself (`check_self`), so a body that loses its header line
 is refused even when it is run directly.
 

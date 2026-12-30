@@ -835,3 +835,126 @@ def test_clearing_the_row_restores_the_strict_command(api, admin_client) -> None
     assert "-k" not in fetchers
     assert "--no-check-certificate" not in fetchers
     assert not command.startswith("#")
+
+
+# ------------------------------------------------- checksum of the rendered installer
+def _command_guard_lines(command: str) -> str:
+    """The lines from the sentinel grep to just before `sh "$F"`: no fetcher needed."""
+    lines = command.splitlines()
+    start = next(i for i, ln in enumerate(lines) if "grep -q 'TunnelGate" in ln)
+    end = next(i for i, ln in enumerate(lines) if ln.strip() == 'sh "$F"')
+    return "\n".join(lines[start:end])
+
+
+def test_install_command_pins_the_served_installers_sha256() -> None:
+    """The command carries the digest of the exact rendered installer for its token."""
+    import hashlib
+
+    from app.config import Settings as _Settings
+    from app.services import bootstrap as bootstrap_service
+
+    command = _install_command()
+    digest = re.search(r"H='([0-9a-f]{64})'", command)
+    assert digest, "the first line must pin the installer's SHA-256 as H='<64 hex>'"
+    token = "Q1rZ9x-Kk3mNp7vB2sT4"
+    # _install_command() renders with this explicit endpoint; hash the same settings.
+    rendered = bootstrap_service.render_install_script(
+        token, "linux", _Settings(panel_url="https://panel.example.com")
+    )
+    assert digest.group(1) == hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+    # The check runs before sh, and fails closed by deleting the file.
+    lines = command.splitlines()
+    check_at = next(i for i, ln in enumerate(lines) if 'sha256sum "$F"' in ln)
+    run_at = next(i for i, ln in enumerate(lines) if ln.strip() == 'sh "$F"')
+    assert run_at > check_at
+    assert "exit 1" in lines[check_at]
+    assert 'rm -f "$F"' in lines[check_at]
+    assert "command -v sha256sum" in command
+
+
+def test_the_panel_serves_the_bytes_the_command_pinned(api, client, admin_client) -> None:
+    """End to end: create, script and rotate commands all hash to the body the panel serves."""
+    import hashlib
+    import re
+
+    created = api.create_router("Hashed")
+    token = created["bootstrap_token"]
+    digest = re.search(r"H='([0-9a-f]{64})'", created["install_command"]).group(1)
+    served = client.get("/api/v1/routers/install", headers={"X-Bootstrap-Token": token})
+    assert served.status_code == 200
+    assert hashlib.sha256(served.content).hexdigest() == digest
+
+    again = admin_client.get(f"/api/v1/routers/{created['id']}/script").json()
+    digest2 = re.search(r"H='([0-9a-f]{64})'", again["install_command"]).group(1)
+    served2 = client.get(
+        "/api/v1/routers/install", headers={"X-Bootstrap-Token": again["bootstrap_token"]}
+    )
+    assert served2.status_code == 200
+    assert hashlib.sha256(served2.content).hexdigest() == digest2
+
+
+def test_the_guard_refuses_a_tampered_installer_and_accepts_the_pinned_one(tmp_path) -> None:
+    """Run the real guard lines: wrong bytes fail closed, the pinned bytes pass."""
+    import hashlib
+    import shutil
+    import subprocess
+
+    from app.services import bootstrap as bootstrap_service
+
+    shell = shutil.which("sh")
+    assert shell
+    token = "tok-checksum-guard"
+    rendered = bootstrap_service.render_install_script(
+        token, "linux", bootstrap_service.get_settings()
+    )
+    good_hash = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+    command = bootstrap_service.build_install_command(token, None)
+    guard = _command_guard_lines(command)
+    payload = tmp_path / "installer.sh"
+    payload.write_text(rendered, encoding="utf-8")
+
+    script = tmp_path / "guard.sh"
+    script.write_text(f'F="{payload}"; H="{good_hash}"\n{guard}\n', encoding="utf-8")
+    ok = subprocess.run([shell, str(script)], capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    assert payload.exists(), "a valid hash must not delete the downloaded file"
+
+    payload.write_text(rendered + "\n# tampered\n", encoding="utf-8")
+    bad = subprocess.run([shell, str(script)], capture_output=True, text=True)
+    assert bad.returncode == 1
+    assert "failed its checksum" in bad.stderr, bad.stderr
+    assert not payload.exists(), "a mismatching file must be deleted"
+
+
+def test_the_guard_refuses_to_run_without_sha256sum(tmp_path) -> None:
+    """A stripped router without sha256sum must not skip the integrity check."""
+    import shutil
+    import subprocess
+
+    from app.services import bootstrap as bootstrap_service
+
+    shell = shutil.which("sh")
+    assert shell
+    payload = tmp_path / "installer.sh"
+    payload.write_text(
+        "#!/bin/sh\n# TunnelGate router agent installer\necho SHOULD-NOT-RUN\n", encoding="utf-8"
+    )
+    command = bootstrap_service.build_install_command("tok-no-sha", None)
+    guard = _command_guard_lines(command)
+    script = tmp_path / "guard-no-sum.sh"
+    script.write_text(
+        f'F="{payload}"; H="0000000000000000000000000000000000000000000000000000000000000000"\n{guard}\n',
+        encoding="utf-8",
+    )
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    # Keep the sentinel grep and rm available, but no sha256sum: the guard must stop at
+    # the missing-digest check, not at the sentinel grep.
+    for name in ("grep", "rm"):
+        (empty / name).symlink_to(shutil.which(name))
+    result = subprocess.run(
+        [shell, str(script)], capture_output=True, text=True, env={"PATH": str(empty)}
+    )
+    assert result.returncode == 1
+    assert "sha256sum is missing" in result.stderr, result.stderr
+    assert "SHOULD-NOT-RUN" not in result.stdout

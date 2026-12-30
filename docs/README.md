@@ -242,16 +242,21 @@ cd web && npm run typecheck && npm run test && npm run build
 ### A router
 
 UI → **Add router** → choose the OS → copy the command → paste it on the router. The command is
-fetched to a file and checked before it runs, because an expired token answers an empty body and
-piping that into `sh` is a silent success.
+fetched to a file, checked (sentinel, then the SHA-256 pinned in `H`) and only then run, because
+an expired token answers an empty body and piping that into `sh` is a silent success.
 
 ```sh
-TK='<token>'; U='https://panel.example.com/api/v1/routers/install?os=linux'; F=/tmp/tg-install.$$.sh
+TK='<token>'; U='https://panel.example.com/api/v1/routers/install?os=linux'; F=/tmp/tg-install.$$.sh; H='<sha256>'
 if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$F" -u "$TK:" "$U"
 elif command -v wget >/dev/null 2>&1; then wget -q -O "$F" --user="$TK" --password=x "$U"
 else echo 'TunnelGate: neither curl nor wget is installed on this router' >&2; exit 1; fi
 grep -q 'TunnelGate router agent installer' "$F" 2>/dev/null || {
   echo "TunnelGate: the panel did not return the installer; mint a fresh install" \
+       "command and retry" >&2; rm -f "$F"; exit 1; }
+command -v sha256sum >/dev/null 2>&1 || {
+  echo "TunnelGate: sha256sum is missing on this router; cannot verify the installer" >&2; rm -f "$F"; exit 1; }
+S=$(sha256sum "$F" 2>/dev/null); [ "${S%% *}" = "$H" ] || {
+  echo "TunnelGate: the downloaded installer failed its checksum; mint a fresh install" \
        "command and retry" >&2; rm -f "$F"; exit 1; }
 sh "$F"
 ```

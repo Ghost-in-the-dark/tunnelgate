@@ -346,13 +346,15 @@ valid label (1-40 chars of `a-z0-9-`).
 {
   "bootstrap_token": "Q1r...43-chars",
   "bootstrap_expires_at": "2026-11-17T21:57:34Z",
-  "install_command": "TK='Q1r...'; U='https://panel.example.com/api/v1/routers/install?os=linux'; F=/tmp/tg-install.$$.sh\nif command -v curl >/dev/null 2>&1; then curl -fsSL -o \"$F\" -u \"$TK:\" \"$U\"\nelif command -v wget >/dev/null 2>&1; then wget -q -O \"$F\" --user=\"$TK\" --password=x \"$U\"\nelse echo 'TunnelGate: neither curl nor wget is installed on this router' >&2; exit 1; fi\ngrep -q 'TunnelGate router agent installer' \"$F\" 2>/dev/null || { ...; rm -f \"$F\"; exit 1; }\nsh \"$F\"",
+  "install_command": "TK='Q1r...'; U='https://panel.example.com/api/v1/routers/install?os=linux'; F=/tmp/tg-install.$$.sh; H='<sha256>'\nif command -v curl >/dev/null 2>&1; then curl -fsSL -o \"$F\" -u \"$TK:\" \"$U\"\nelif command -v wget >/dev/null 2>&1; then wget -q -O \"$F\" --user=\"$TK\" --password=x \"$U\"\nelse echo 'TunnelGate: neither curl nor wget is installed on this router' >&2; exit 1; fi\ngrep -q 'TunnelGate router agent installer' \"$F\" 2>/dev/null || { ...; rm -f \"$F\"; exit 1; }\ncommand -v sha256sum >/dev/null 2>&1 || { ...; exit 1; }\nS=$(sha256sum \"$F\" 2>/dev/null); [ \"${S%% *}\" = \"$H\" ] || { ...; rm -f \"$F\"; exit 1; }\nsh \"$F\"",
   "install_script_url": "https://panel.example.com/api/v1/routers/install?os=linux"
 }
 ```
 
 > This is the **only** time the plaintext token is ever returned. The database keeps
 > `sha256(token)`. If the operator loses it, rotate the key.
+
+`install_command` also pins `H`, the SHA-256 of the exact rendered installer the panel will serve for that token, so the router refuses a corrupted or substituted download before executing it.
 
 ### `GET /api/v1/routers`
 

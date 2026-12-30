@@ -11,6 +11,7 @@ cannot both win.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import timedelta
 from pathlib import Path
@@ -244,6 +245,11 @@ def build_install_command(token: str, settings: Settings | None = None, *, db=No
       401 answers an empty body, and "| sh" on it is a silent success that leaves the operator
       staring at a router that never dials in. uclient-fetch exits 0 on an HTTP error, so the
       sentinel check - not the fetch status - is what distinguishes the installer from any body.
+    * The command pins the SHA-256 of the rendered installer (computed from the exact bytes the
+      panel will serve for this token) and the router verifies the downloaded file against it
+      before running anything. A corrupted, truncated or substituted body fails closed here
+      even when its first two lines happen to look right; a mistyped/stale command (the stored
+      agent endpoint changed since it was issued) also fails instead of running stale code.
     * When the panel is behind a self-signed certificate the operator has explicitly accepted
       (Settings > Agent endpoint), the fetchers get -k / --no-check-certificate and the command
       opens with one comment line saying so. Without it the very first fetch fails and the
@@ -253,6 +259,10 @@ def build_install_command(token: str, settings: Settings | None = None, *, db=No
     """
     url = f"{_agent_base(db, settings)}/api/v1/routers/install?os=linux"
     verify_tls = _tls_verifying(db, settings)
+    # Hash the exact text render_install_script will serve: same token, os and endpoint/db.
+    # PlainTextResponse encodes the str as UTF-8, so encode the same way here.
+    installer = render_install_script(token, "linux", settings, db=db)
+    digest = hashlib.sha256(installer.encode("utf-8")).hexdigest()
     # curl: -k is its own argument so it is greppable; wget/uclient-fetch wants the long form.
     curl_flags = "-fsSL -k" if not verify_tls else "-fsSL"
     wget_flags = "-q --no-check-certificate" if not verify_tls else "-q"
@@ -265,7 +275,7 @@ def build_install_command(token: str, settings: Settings | None = None, *, db=No
     # even if a future token alphabet brought in a quote or a space.
     lines += [
         f"TK={keys_service.shell_quote(token)}; U={keys_service.shell_quote(url)};"
-        f" F={INSTALL_TMP_PATH}",
+        f" F={INSTALL_TMP_PATH}; H={keys_service.shell_quote(digest)}",
         # One probe, one request. An "else" that merely warns is not enough: the operator
         # needs to know the router has neither fetcher, which is unusual but possible on a
         # stripped image, so this exits non-zero with a next step.
@@ -278,6 +288,12 @@ def build_install_command(token: str, settings: Settings | None = None, *, db=No
         "else echo 'TunnelGate: neither curl nor wget is installed on this router' >&2; exit 1; fi",
         f"grep -q '{INSTALL_SENTINEL}' \"$F\" 2>/dev/null || {{"
         ' echo "TunnelGate: the panel did not return the installer; mint a fresh install'
+        ' command and retry" >&2; rm -f "$F"; exit 1; }',
+        "command -v sha256sum >/dev/null 2>&1 || {"
+        ' echo "TunnelGate: sha256sum is missing on this router; cannot verify the installer"'
+        ' >&2; rm -f "$F"; exit 1; }',
+        'S=$(sha256sum "$F" 2>/dev/null); [ "${S%% *}" = "$H" ] || {'
+        ' echo "TunnelGate: the downloaded installer failed its checksum; mint a fresh install'
         ' command and retry" >&2; rm -f "$F"; exit 1; }',
         'sh "$F"',
     ]

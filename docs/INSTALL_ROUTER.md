@@ -40,11 +40,13 @@ so a router that is never installed never consumes a pool entry.
 
 The dialog contains this block:
 
-    TK='<token>'; U='https://panel.example.com/api/v1/routers/install?os=linux'; F=/tmp/tg-install.$$.sh
+    TK='<token>'; U='https://panel.example.com/api/v1/routers/install?os=linux'; F=/tmp/tg-install.$$.sh; H='<sha256>'
     if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$F" -u "$TK:" "$U"
     elif command -v wget >/dev/null 2>&1; then wget -q -O "$F" --user="$TK" --password=x "$U"
     else echo 'TunnelGate: neither curl nor wget is installed on this router' >&2; exit 1; fi
     grep -q 'TunnelGate router agent installer' "$F" 2>/dev/null || { echo "TunnelGate: the panel did not return the installer; mint a fresh install command and retry" >&2; rm -f "$F"; exit 1; }
+    command -v sha256sum >/dev/null 2>&1 || { echo "TunnelGate: sha256sum is missing on this router; cannot verify the installer" >&2; rm -f "$F"; exit 1; }
+    S=$(sha256sum "$F" 2>/dev/null); [ "${S%% *}" = "$H" ] || { echo "TunnelGate: the downloaded installer failed its checksum; mint a fresh install command and retry" >&2; rm -f "$F"; exit 1; }
     sh "$F"
 
 Every line of that is deliberate, and each one was forced by how a stock router behaves:
@@ -59,10 +61,16 @@ Every line of that is deliberate, and each one was forced by how a stock router 
   still look like success. URL userinfo is out too: GNU wget 1.25 refuses it outright. The
   `--password=x` is a placeholder whose only job is to keep the colon in `base64(TOKEN:x)`;
   with an empty password `uclient-fetch` sends `base64(TOKEN)` and the panel answers 401.
-* **Fetch to a file, check it, then run it.** A 401 answers an empty body, and `| sh` on an
-  empty body is a silent success that leaves the operator watching a router that never dials in.
-  `uclient-fetch` exits 0 on an HTTP error, so the sentinel - not the fetch status - is what
-  separates the installer from any other body. The installer repeats the same check on itself.
+* **Fetch to a file, check its checksum, then run it.** The panel pins the SHA-256 of the
+  rendered installer in `H` next to the command; the router verifies `sha256sum "$F"` against
+  it before anything is executed. A corrupted, truncated or substituted body fails closed even
+  if its header happens to look right, and a command issued before the panel's agent endpoint
+  changed fails instead of running stale code - mint a fresh command. The sentinel grep stays
+  as the first, cheap refusal (a 401 answers an empty body, and `| sh` on an empty body is a
+  silent success that leaves the operator watching a router that never dials in; `uclient-fetch`
+  exits 0 on an HTTP error). The installer repeats the sentinel check on itself; `sha256sum` is
+  present on every supported OpenWrt image, and the command refuses to run the file when it is
+  missing.
 * The token is **single-use** and expires in 15 minutes. Re-running the same command after a
   successful exchange returns `401 invalid_token` and changes nothing.
 * The token **does** land in the router's shell history (it is an argument, not a URL). It is
@@ -167,11 +175,12 @@ and the 19.07 caveat in section 8.
 ### The sentinel check
 
 The panel does not pipe the script into `sh`. It fetches it to `/tmp/tg-install.$$.sh`, greps
-that file for one line - the sentinel
+that file for one line - the sentinel - and verifies the file's SHA-256 against the digest
+pinned in `H`, before running it:
 
     # TunnelGate router agent installer (OpenWrt, POSIX sh / busybox ash).
 
-- and only then runs `sh "$F"`. The sentinel is line 2 of what the panel serves, right under
+The sentinel is line 2 of what the panel serves, right under
 `#!/bin/sh`, and the four `TG_*` assignments are injected below it.
 
 Three things depend on it, which is why the installer repeats the check on itself before touching
@@ -181,7 +190,9 @@ anything:
   answers its login page, a proxy answers an error page - all of which a shell would happily run
   as a no-op and exit 0 on, leaving an operator convinced the install worked.
 * **A truncated write is caught.** `uclient-fetch` exits 0 even when the transfer was cut short;
-  a body without the sentinel is not the installer, whatever its exit status was.
+  a body without the sentinel is not the installer, whatever its exit status was. And the SHA-256
+  check catches a truncated or edited body that still starts with the sentinel: line 2 looking
+  right no longer vouches for the other lines.
 * **A re-saved script is still recognised.** The check reads a window (`SELF_SCAN_LINES=40`), not
   line 2 alone, so a future panel that injects more lines does not turn every install into
   "does not look like the TunnelGate installer". A window, not "grep the whole file": a stray
@@ -360,6 +371,7 @@ reboot.
 |---|---|---|
 | `TG_PANEL_URL is not set: this script must be served by the panel` | you saved or copied the script by hand | run the command from the panel |
 | `panel refused the bootstrap token: ...` | token reused, expired, or from another router | generate a new install command |
+| `the downloaded installer failed its checksum` / `sha256sum is missing on this router` | the fetched body is not the installer the command was issued for (the agent endpoint changed, or a proxy altered the download), or the router image has no `sha256sum` | mint a **fresh** install command; if `sha256sum` is missing the image is too stripped to verify the agent - install busybox's coreutils applet |
 | `HOST KEY MISMATCH for 127.0.0.1:22 ... is THIS ROUTER, not the panel` | the install command carries a **loopback** ssh address, so this router dialled its own dropbear and compared the panel's pinned key against its own. A panel configuration mistake, not an attack | ask the panel operator to run `app.cli doctor` and fix the `router ssh address` line (set `TUNNELGATE_PUBLIC_URL` to an origin whose port 22 is reachable, or `TUNNELGATE_SSH_HOST` to an address routers can reach), then mint a **fresh** install command |
 | `HOST KEY MISMATCH ...: no key from ssh-keyscan matches` | the panel's SSH host key changed, or a MITM | confirm the panel fingerprint, then fix the panel; the installer refuses on purpose |
 | `wget: SSL support not available, please install one of the libustream-.*[ssl\|tls] packages ...` followed by `TunnelGate: the panel did not return the installer; mint a fresh install command and retry` | the fetcher itself has no TLS: 19.07 builds `uclient-fetch` without a TLS library, so the **very first https fetch** - the one that downloads the installer - dies before any of our code runs. The panel was fine. | `opkg update && opkg install libustream-wolfssl ca-bundle` (the exact 19.07 package name is `libustream-wolfssl20150806`), then mint a **fresh** command: the old token was never spent, but the fetch that uses it failed |

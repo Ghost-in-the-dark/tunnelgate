@@ -526,6 +526,15 @@ attacker can make the browser fetch but not execute.
   `ReadWritePaths` limited to the data directory.
 * Docker image: non-root user, no build tools in the runtime layer, healthcheck on
   `/api/v1/health`.
+* **Installer integrity is pinned on the router.** Every install command carries `H`, the
+  SHA-256 of the exact rendered installer the panel serves for that token (computed from the
+  same bytes: token, OS, agent endpoint, agent version). Before `sh "$F"` runs, the router
+  verifies `sha256sum "$F"` against it and deletes the file on mismatch; if the image has no
+  `sha256sum` the command refuses to run rather than skip the check. The sentinel grep stays as
+  a cheaper first refusal. This is what catches a truncated body, a proxy that rewrote the
+  download, or a command issued before the panel's agent endpoint changed; it does not replace
+  TLS certificate verification, which is what prevents an impostor from serving that body at all
+  (see [When to turn certificate verification off](#when-to-turn-certificate-verification-off)).
 
 ### When to turn certificate verification off
 

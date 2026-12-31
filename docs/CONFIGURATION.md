@@ -166,6 +166,23 @@ at fleet size the journal becomes unreadable.
 and every redirect derived from it names `127.0.0.1` - a name the operator's browser cannot reach.
 `app.cli doctor` warns under "public origin" when it sees exactly that combination.
 
+### Update check (environment only, not pydantic settings)
+
+`GET /api/v1/update` answers whether a newer TunnelGate release exists. The lookup is one small
+`GET` of the GitHub releases API, cached in process memory for six hours (five minutes after a
+failure), and it never makes the endpoint fail: a failed lookup is a `200` with `error` set.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TUNNELGATE_CHECK_FOR_UPDATES` | unset (enabled) | Set to `0`, `false`, `no` or `off` to disable the outbound lookup entirely. The endpoint still answers, with `enabled: false`, `available: false` and no fields from the feed. For an air-gapped panel. |
+| `TUNNELGATE_UPDATE_CHECK_URL` | unset | Absolute URL to fetch instead of the `releases/latest` endpoint of the repository. Point it at a mirror that serves the same JSON shape. |
+
+These two are read directly from the panel environment by `app/services/update_check.py` and are
+deliberately **not** `Settings` fields: the check is an operational choice with no validation or
+SPA exposure, and the settings inventory (68 settings) stays fixed. The SPA shows a dismissible
+notice in the shell while a newer release exists, and a read-only Updates card in
+**Settings -> Panel** with the last check time, its result and the release link.
+
 ### How routers are published
 
 These are the settings that decide where a router's LuCI answers. `ROUTE_MODE` picks the shape,

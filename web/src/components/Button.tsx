@@ -9,11 +9,11 @@ type Size = 'sm' | 'md' | 'lg' | 'icon'
 
 const VARIANTS: Record<Variant, string> = {
   primary:
-    'bg-accent text-white hover:bg-accent/90 active:bg-accent shadow-sm disabled:bg-accent/40 disabled:text-white/70',
+    'bg-accent-fill text-white hover:bg-accent-fill/90 active:bg-accent-fill shadow-sm disabled:bg-accent-fill/40 disabled:text-white/70',
   secondary:
     'border border-border bg-surface-2 text-text hover:bg-surface-3 hover:border-border-strong disabled:opacity-50',
   ghost: 'text-muted hover:bg-surface-2 hover:text-text disabled:opacity-40',
-  danger: 'bg-danger text-white hover:bg-danger/90 disabled:bg-danger/40',
+  danger: 'bg-danger-fill text-white hover:bg-danger-fill/90 disabled:bg-danger-fill/40',
   subtle: 'bg-surface-3 text-text hover:bg-surface-3/70 disabled:opacity-50',
 }
 

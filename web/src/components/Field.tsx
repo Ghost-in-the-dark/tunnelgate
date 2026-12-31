@@ -211,7 +211,7 @@ export function Toggle({
         onClick={() => onChange(!checked)}
         className={cn(
           'relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition-colors',
-          checked ? 'border-accent bg-accent' : 'border-border-strong bg-surface-3',
+          checked ? 'border-accent bg-accent-fill' : 'border-border-strong bg-surface-3',
           disabled && 'cursor-not-allowed opacity-50',
         )}
       >

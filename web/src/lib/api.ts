@@ -44,6 +44,7 @@ import type {
   Stats,
   TotpEnableResult,
   TotpSetup,
+  UpdateStatus,
   UpdateUserInput,
   User,
   UserRouterGrantList,
@@ -442,6 +443,9 @@ export const api = {
   config: (signal?: AbortSignal) => request<PanelConfig>('/api/v1/config', { signal }),
 
   stats: (signal?: AbortSignal) => request<Stats>('/api/v1/stats', { signal }),
+
+  /** Whether a newer TunnelGate release exists (cached server-side). */
+  updateStatus: (signal?: AbortSignal) => request<UpdateStatus>('/api/v1/update', { signal }),
 
   // agent endpoint (admin only; the CSRF header is added by request()) ----
   // Names mirror the operations rather than the HTTP verbs so the page reads

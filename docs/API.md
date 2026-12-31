@@ -1138,6 +1138,32 @@ The router and console counters describe **the routers the caller may reach** (`
 information about routers a viewer was not given. `users_total` is a panel-wide account count
 and is not scoped.
 
+### `GET /api/v1/update`
+
+```json
+{"current_version": "1.11.1", "latest_version": "1.12.0", "available": true,
+ "release_url": "https://github.com/Ghost-in-the-dark/tunnelgate/releases/tag/v1.12.0",
+ "published_at": "2026-12-30T00:00:00Z", "checked_at": "2026-12-30T04:00:00Z",
+ "error": null, "enabled": true}
+```
+
+Answers whether a newer TunnelGate release exists. It needs a session but not a particular
+role: the answer is a property of the running panel, not of a router, so every signed-in account
+sees the same thing and the SPA shows a notice with the release link.
+
+The panel makes a single outbound `GET` of the repository releases API and caches the result for
+six hours (five minutes after a failure). `current_version` is always the running version;
+`latest_version`, `release_url` and `published_at` stay `null` until the first successful lookup;
+`available` is true only when `latest_version` is strictly newer than `current_version`. A failed
+lookup still returns `200` with `error` set to one of `timeout`, `network error`, `HTTP <code>`
+or `invalid response`, and keeps the previous good answer beside it.
+
+Outbound checks are skipped entirely (and `enabled` is `false`, with `checked_at` and
+`latest_version` `null`) when `TUNNELGATE_CHECK_FOR_UPDATES` is set to `0`, `false`, `no` or `off`.
+`TUNNELGATE_UPDATE_CHECK_URL` overrides the feed address for a mirror. Both are plain environment
+variables rather than settings in `app/config.py`, so they are not part of the settings inventory
+or the environment example.
+
 ---
 
 ## Internal: the router launch hand-off

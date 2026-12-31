@@ -634,3 +634,23 @@ class StatsOut(BaseModel):
     ports_free: int
     users_total: int
     console_sessions_active: int = 0
+
+
+class UpdateOut(BaseModel):
+    """What the panel knows about the newest release (GET /api/v1/update).
+
+    current_version is the running __version__. latest_version and the fields beside it come
+    from the release feed and stay null until the first successful lookup. error describes a
+    failed lookup in operator words; available is true only when latest_version is strictly
+    higher than current_version. enabled is false when the operator turned the check off
+    (TUNNELGATE_CHECK_FOR_UPDATES=0) and no outbound call is made at all.
+    """
+
+    current_version: str
+    latest_version: str | None = None
+    available: bool = False
+    release_url: str | None = None
+    published_at: str | None = None
+    checked_at: str | None = None
+    error: str | None = None
+    enabled: bool = True

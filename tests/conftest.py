@@ -177,6 +177,14 @@ def _reset_runtime_state() -> None:
                 obj.clear()
             elif obj is not None and hasattr(obj, "reset"):
                 obj.reset()
+    # The update check caches its last answer in process memory; a test that fakes the feed
+    # must not leak that snapshot into the next one.
+    try:
+        from app.services import update_check
+
+        update_check.reset_for_tests()
+    except Exception:  # pragma: no cover - module may not exist yet
+        pass
 
 
 def settings_csrf_header() -> str:

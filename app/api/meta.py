@@ -7,14 +7,17 @@ a session.
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Response
 from sqlalchemy import func, select
 
 from ..config import utcnow
 from ..deps import CurrentUser, DbSession, SettingsDep
 from ..models import STATUS_OFFLINE, STATUS_ONLINE, STATUS_PENDING, ConsoleSession, Router, User
-from ..schemas import AgentEndpointOut, ConfigOut, StatsOut, iso
+from ..schemas import AgentEndpointOut, ConfigOut, StatsOut, UpdateOut, iso
 from ..services import ports as ports_service
+from ..services import update_check
 from ..services.access import accessible_router_ids
 
 router = APIRouter(prefix="/api/v1", tags=["meta"])
@@ -117,4 +120,26 @@ async def stats(db: DbSession, user: CurrentUser) -> StatsOut:
         ports_free=ports_service.free_port_count(ports_service.KIND_TUNNEL),
         users_total=int(users_total),
         console_sessions_active=int(console_active),
+    )
+
+
+@router.get("/update", response_model=UpdateOut)
+async def update_status(user: CurrentUser) -> UpdateOut:
+    """Whether a newer TunnelGate release exists (best effort, cached, never fails the request).
+
+    The lookup is a single GET of the repository releases API made at most once every six
+    hours, and it is skipped entirely when TUNNELGATE_CHECK_FOR_UPDATES is 0/false/no/off.
+    The answer is the same for every signed-in account: it is a property of the running
+    panel, not of a router, and the SPA shows it as a notice with a link to the release.
+    """
+    info = await asyncio.to_thread(update_check.check)
+    return UpdateOut(
+        current_version=info.current_version,
+        latest_version=info.latest_version,
+        available=info.available,
+        release_url=info.release_url,
+        published_at=info.published_at,
+        checked_at=info.checked_at,
+        error=info.error,
+        enabled=info.enabled,
     )

@@ -229,6 +229,11 @@ Upgrade: `sudo sh scripts/update.sh` (or the pipe form in `docs/INSTALL_SERVER.m
 restarts, verifies the version over `/api/v1/health` and rolls itself back if the new build does
 not come up. `scripts/update.sh --check-only` tells you whether you are behind without touching
 anything; `--dry-run` prints the plan.
+The panel also checks GitHub's release feed on its own (once every six hours,
+read-only) and shows a dismissible notice in the shell plus an Updates card in
+Settings -> Panel when a newer release exists. It never installs anything; set
+`TUNNELGATE_CHECK_FOR_UPDATES=0` to switch the outbound lookup off for an
+air-gapped host.
 
 There is no migration engine: model changes are additive and `app.cli check-schema` prints the
 DDL you must apply by hand. The updater treats that as a stop sign, not a warning - it will not

@@ -19,17 +19,19 @@ export default {
         muted: rgb('muted'),
         faint: rgb('faint'),
         accent: rgb('accent'),
+        'accent-fill': rgb('accent-fill'),
         'accent-soft': rgb('accent-soft'),
         success: rgb('success'),
         warning: rgb('warning'),
         danger: rgb('danger'),
+        'danger-fill': rgb('danger-fill'),
       },
       borderRadius: {
         sm: '6px',
-        DEFAULT: '10px',
-        md: '10px',
-        lg: '14px',
-        xl: '18px',
+        DEFAULT: '8px',
+        md: '8px',
+        lg: '10px',
+        xl: '14px',
       },
       fontFamily: {
         sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
@@ -44,7 +46,7 @@ export default {
         pop: '0 10px 30px -10px rgb(0 0 0 / 0.7)',
       },
       backgroundImage: {
-        accent: 'linear-gradient(135deg, rgb(var(--tg-accent)) 0%, rgb(var(--tg-accent-2)) 100%)',
+        accent: 'linear-gradient(135deg, rgb(var(--tg-accent-fill)) 0%, rgb(var(--tg-accent-2)) 100%)',
         'rail-active': 'linear-gradient(180deg, rgb(var(--tg-accent) / 0.25), rgb(var(--tg-accent) / 0.02))',
       },
       transitionDuration: {

@@ -535,6 +535,14 @@ attacker can make the browser fetch but not execute.
   download, or a command issued before the panel's agent endpoint changed; it does not replace
   TLS certificate verification, which is what prevents an impostor from serving that body at all
   (see [When to turn certificate verification off](#when-to-turn-certificate-verification-off)).
+* **The release check is one pinned outbound request.** `GET /api/v1/update` (shown as a
+  dismissible notice and a read-only card in Settings) asks the GitHub releases API for the
+  latest tag and reads only `tag_name`, `html_url` and `published_at`. It follows no redirect,
+  sends no credentials and no panel data beyond a `User-Agent` naming the running version, times
+  out after 5 s and caches for six hours. A result is advisory: the notice links to the release
+  page, and installing anything is still a deliberate `scripts/update.sh` run by an operator.
+  `TUNNELGATE_CHECK_FOR_UPDATES=0` turns the lookup off (air-gapped panels), and
+  `TUNNELGATE_UPDATE_CHECK_URL` points it at a mirror; neither is a `Settings` field.
 
 ### When to turn certificate verification off
 

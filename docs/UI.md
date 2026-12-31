@@ -49,14 +49,24 @@ placeholder rather than a dead link.
 
 ## 4. Shell
 
-A fixed 56px icon rail on the left, a 56px top bar, then the page.
+A 208px labelled sidebar on the left over a faint accent mesh, a 56px glass top
+bar, then the page.
 
-- Rail: five destinations plus the account avatar at the bottom. Each is a real
-  `<a>` with `aria-current="page"` when active and a tooltip label on hover;
-  middle-click and ctrl-click work like a normal link.
+- Sidebar: the product mark and "Control panel" caption on top, then the
+  destinations grouped under **Overview**, **Operations** and **System** with the
+  account button at the bottom. Each destination is a real `<a>` with
+  `aria-current="page"` when active and `aria-label` plus `title`; middle-click
+  and ctrl-click work like a normal link. Below `md` the same links collapse to
+  a fixed bottom bar with icons and visually hidden labels.
 - Top bar: search on the left (with a `/` hint), fleet counters on the right
   (online / offline / pending), page actions last. `/` focuses search from
   anywhere except inside a field.
+  While a newer TunnelGate release exists, a slim dismissible notice sits just
+  below the top bar on every screen: which version is out, the version running
+  here, a **Release notes** button that opens the release page, and a close
+  button. Dismissal is remembered per release version in local storage, so the
+  next release brings the notice back; the Settings card below stays
+  authoritative either way.
 - Account menu: identity, role, sign out.
 
 ## 5. Screen by screen
@@ -296,6 +306,13 @@ internal panel URL - so the two are shown separately and never conflated.
   reason: these come from `TUNNELGATE_*` variables, because a panel compromise
   must not change how the proxy reaches the panel.
 
+Below the capacity card sits a read-only **Updates** card: the version running
+here, when the release feed was last checked (with the full timestamp in the
+tooltip), and one of four states - a newer release with its link to the notes,
+"up to date", "check disabled" when `TUNNELGATE_CHECK_FOR_UPDATES` turns the
+lookup off, or the failure in words with the last known release kept beside it.
+The panel only reports; installing stays the operator's `scripts/update.sh` run.
+
 ## 6. States every screen must have
 
 | State | Treatment |
@@ -321,12 +338,13 @@ switch is one class on `<html>`.
 | `--tg-border` `--tg-border-strong` | hairlines, hover borders |
 | `--tg-text` `--tg-muted` `--tg-faint` | primary, secondary, tertiary text |
 | `--tg-accent` `--tg-accent-2` | interactive accent, gradient partner |
+| `--tg-accent-fill` `--tg-danger-fill` | solid fills (primary/danger buttons, active nav) that keep white text at AA |
 | `--tg-success` `--tg-warning` `--tg-danger` | state colours, always paired with a word |
 
 Type: 13px UI base, 11-12px for dense table cells and metadata, 10-11px for
 uppercase labels with letter-spacing. Numbers in tables are tabular.
 
-Radii are 6/10/14/18px; cards use 14. Shadows are two soft layers, never a hard
+Radii are 6/8/10/14px; cards use 10. Shadows are two soft layers, never a hard
 drop shadow. Motion is 120-180ms and disabled entirely under
 `prefers-reduced-motion`.
 

@@ -2,8 +2,10 @@
  *
  * Colours are stored as space-separated RGB triplets so Tailwind's `/opacity`
  * modifier keeps working (`bg-surface/60`) and a theme swap is one class.
- * Contrast was checked against WCAG AA: text/bg 14.6:1, muted/bg 5.9:1,
- * accent-on-accent-fill 4.8:1, danger/success pills >= 4.5:1.
+ * Contrast was checked against WCAG AA: dark text/surface 14.3:1, muted 8.2:1,
+ * faint 6.3:1 (4.6:1 on raised), accent text 6.9:1 (5.0:1 on raised), white on
+ * accent-fill 5.7:1, white on danger-fill 5.5:1, tinted pills >= 4.9:1.
+ * Light theme: text/surface 17.4:1, muted 7.6:1, faint 5.7:1, accent 5.7:1.
  */
 @tailwind base;
 @tailwind components;
@@ -12,42 +14,46 @@
 @layer base {
   :root,
   [data-theme='dark'] {
-    --tg-bg: 11 15 25; /* #0b0f19 */
-    --tg-surface: 18 24 38; /* #121826 */
-    --tg-surface-2: 23 30 47;
-    --tg-surface-3: 31 41 59;
-    --tg-border: 31 41 55; /* #1f2937 */
-    --tg-border-strong: 51 65 85;
-    --tg-text: 229 231 235; /* #e5e7eb */
-    --tg-muted: 168 180 196; /* secondary text, 8.2:1 on surface */
-    --tg-faint: 130 146 170; /* tertiary text, still >= 4.5:1 on every surface */
-    --tg-accent: 59 130 246; /* #3b82f6 */
-    --tg-accent-2: 99 102 241;
-    --tg-accent-soft: 30 58 110;
-    --tg-success: 34 197 94;
-    --tg-warning: 245 158 11;
-    --tg-danger: 239 68 68;
+    --tg-bg: 10 8 32; /* #0a0820 */
+    --tg-surface: 26 31 58; /* #1a1f3a */
+    --tg-surface-2: 34 42 82;
+    --tg-surface-3: 45 53 97; /* #2d3561 */
+    --tg-border: 45 53 97; /* #2d3561 */
+    --tg-border-strong: 107 120 181; /* #6b78b5 */
+    --tg-text: 238 241 255; /* #eef1ff */
+    --tg-muted: 174 184 219; /* secondary text, 8.2:1 on surface */
+    --tg-faint: 149 161 201; /* tertiary text, still >= 4.5:1 on every surface */
+    --tg-accent: 138 165 255; /* #8aa5ff - text/icon accent on dark */
+    --tg-accent-fill: 59 91 219; /* #3b5bdb - solid fills, white text 5.7:1 */
+    --tg-accent-2: 160 140 250;
+    --tg-accent-soft: 34 48 106;
+    --tg-success: 61 214 140;
+    --tg-warning: 245 178 60;
+    --tg-danger: 251 138 138;
+    --tg-danger-fill: 197 48 48; /* #c53030 - solid danger fill, white 5.5:1 */
     color-scheme: dark;
   }
 
   /* Optional light theme: same token names, opposite values. Enabled by
      adding `light` to <html>; nothing else in the app changes. */
   html.light {
-    --tg-bg: 248 250 252;
+    --tg-bg: 244 245 251;
     --tg-surface: 255 255 255;
-    --tg-surface-2: 248 250 252;
-    --tg-surface-3: 241 245 249;
-    --tg-border: 226 232 240;
-    --tg-border-strong: 203 213 225;
-    --tg-text: 15 23 42;
-    --tg-muted: 71 85 105;
-    --tg-faint: 88 102 124;
-    --tg-accent: 37 99 235;
-    --tg-accent-2: 79 70 229;
-    --tg-accent-soft: 219 234 254;
-    --tg-success: 21 128 61;
-    --tg-warning: 180 83 9;
-    --tg-danger: 185 28 28;
+    --tg-surface-2: 238 240 248;
+    --tg-surface-3: 226 230 244;
+    --tg-border: 214 219 238;
+    --tg-border-strong: 120 135 176;
+    --tg-text: 20 24 49;
+    --tg-muted: 74 83 114;
+    --tg-faint: 91 102 136;
+    --tg-accent: 59 91 219;
+    --tg-accent-fill: 59 91 219;
+    --tg-accent-2: 103 65 217;
+    --tg-accent-soft: 221 228 255;
+    --tg-success: 15 110 80;
+    --tg-warning: 143 77 0;
+    --tg-danger: 185 40 40;
+    --tg-danger-fill: 185 40 40;
     color-scheme: light;
   }
 
@@ -142,6 +148,28 @@
   }
   .tg-skip-link:focus {
     @apply not-sr-only fixed left-3 top-3 z-50;
+  }
+
+  /* Ambient mesh behind the content (dark theme only): a faint grid fading out
+     toward the bottom, plus two soft accent washes. Decorative, pointer-none. */
+  .tg-mesh {
+    background-color: transparent;
+    background-image:
+      linear-gradient(rgb(var(--tg-accent) / 0.07) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--tg-accent) / 0.07) 1px, transparent 1px),
+      radial-gradient(circle at 18% 8%, rgb(var(--tg-accent-2) / 0.18), transparent 44%),
+      radial-gradient(circle at 86% 0%, rgb(var(--tg-accent) / 0.16), transparent 42%);
+    background-size:
+      48px 48px,
+      48px 48px,
+      100% 100%,
+      100% 100%;
+    -webkit-mask-image: radial-gradient(ellipse at 50% 0%, black 35%, transparent 88%);
+    mask-image: radial-gradient(ellipse at 50% 0%, black 35%, transparent 88%);
+  }
+
+  html.light .tg-mesh {
+    display: none;
   }
 }
 

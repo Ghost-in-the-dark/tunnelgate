@@ -354,6 +354,18 @@ export interface Stats {
   console_sessions_active: number
 }
 
+/** What GET /api/v1/update knows about the newest release. */
+export interface UpdateStatus {
+  current_version: string
+  latest_version: string | null
+  available: boolean
+  release_url: string | null
+  published_at: string | null
+  checked_at: string | null
+  error: string | null
+  enabled: boolean
+}
+
 export type ConsoleState = 'disabled' | 'no_key' | 'not_installed' | 'ready' | 'offline'
 
 export interface ConsoleInfo {

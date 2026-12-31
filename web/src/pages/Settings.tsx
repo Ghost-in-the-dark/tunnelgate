@@ -86,7 +86,7 @@ export function SettingsPage() {
         </nav>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto bg-bg">
+        <div className="min-h-0 flex-1 overflow-y-auto">
         {activeTab === 'account' ? <AccountTab /> : null}
         {activeTab === 'users' && isAdmin ? <UsersTab currentUserId={user?.id ?? -1} /> : null}
         {activeTab === 'panel' ? <PanelTab /> : null}
@@ -1784,9 +1784,16 @@ function PanelTab() {
     queryFn: ({ signal }) => api.stats(signal),
     refetchInterval: 15_000,
   })
+  const updateQuery = useQuery({
+    queryKey: ['update'],
+    queryFn: ({ signal }) => api.updateStatus(signal),
+    refetchInterval: 15 * 60_000,
+    retry: false,
+  })
 
   const config = configQuery.data
   const stats = statsQuery.data
+  const update = updateQuery.data
 
   if (configQuery.error && !config) {
     return <ErrorState error={configQuery.error} onRetry={() => void configQuery.refetch()} />
@@ -1837,6 +1844,81 @@ function PanelTab() {
               value={stats.console_sessions_active}
               hint="interactive shells right now"
             />
+          </div>
+        ) : null}
+      </section>
+
+      <section className="tg-card overflow-hidden">
+        <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
+          <h2 className="text-xs font-medium text-text">Updates</h2>
+          {update ? (
+            update.available && update.latest_version ? (
+              <Badge tone="accent" mono>v{update.latest_version} available</Badge>
+            ) : update.enabled ? (
+              <Badge tone="success">up to date</Badge>
+            ) : (
+              <Badge tone="neutral">check disabled</Badge>
+            )
+          ) : null}
+        </div>
+        {updateQuery.isLoading ? (
+          <div className="space-y-2 p-3.5">
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        ) : updateQuery.error ? (
+          <div className="p-3.5">
+            <InlineAlert tone="warning" title="Could not read the update status">
+              {friendlyMessage(updateQuery.error)}
+            </InlineAlert>
+          </div>
+        ) : update ? (
+          <div className="space-y-2 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted">
+              <span>
+                Running <span className="font-mono text-text">v{update.current_version}</span>
+              </span>
+              {update.checked_at ? (
+                <span title={absoluteTime(update.checked_at)}>
+                  last checked {relativeTime(update.checked_at, Date.now())}
+                </span>
+              ) : null}
+            </div>
+            {!update.enabled ? (
+              <p className="leading-relaxed text-muted">
+                The outbound version check is turned off on this panel
+                (<span className="font-mono">TUNNELGATE_CHECK_FOR_UPDATES=0</span>). Remove the
+                variable from the panel environment and restart to look for releases again.
+              </p>
+            ) : update.error ? (
+              <InlineAlert tone="warning" title="The release feed could not be reached">
+                {update.error}
+                {update.latest_version ? (
+                  <> Last known release: <span className="font-mono">{update.latest_version}</span>.</>
+                ) : null}
+              </InlineAlert>
+            ) : update.available && update.latest_version ? (
+              <p className="leading-relaxed text-muted">
+                Release <span className="font-mono text-text">v{update.latest_version}</span> is newer
+                than this panel. Upgrade with <span className="font-mono">scripts/update.sh</span>
+                (see <span className="font-mono">docs/OPERATIONS.md</span>).
+              </p>
+            ) : (
+              <p className="leading-relaxed text-muted">
+                This is the newest published release.
+              </p>
+            )}
+            {update.available && update.release_url ? (
+              <a
+                href={update.release_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-accent hover:underline"
+              >
+                <Icon name="external" size={11} />
+                Release notes for {update.latest_version}
+              </a>
+            ) : null}
           </div>
         ) : null}
       </section>

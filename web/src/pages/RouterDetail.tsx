@@ -297,7 +297,7 @@ export function RouterDetailPage() {
             </nav>
           </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto bg-bg">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {tab === 'overview' ? <OverviewTab router={router} status={status} canWrite={canWrite} /> : null}
             {tab === 'install' ? (
               <InstallTab

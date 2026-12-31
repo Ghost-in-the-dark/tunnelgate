@@ -306,7 +306,7 @@ function StepChooseOs({
                 <span
                   className={cn(
                     'flex h-4 w-4 items-center justify-center rounded-full border',
-                    selected ? 'border-accent bg-accent text-white' : 'border-border-strong',
+                    selected ? 'border-accent bg-accent-fill text-white' : 'border-border-strong',
                   )}
                   aria-hidden="true"
                 >

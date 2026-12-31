@@ -45,7 +45,7 @@ web/
       clipboard.ts           # clipboard with a plain-http fallback
       cn.ts                  # class name joiner
     components/
-      AppShell.tsx           # icon rail, top bar, fleet counters, account menu
+      AppShell.tsx           # grouped sidebar, top bar, fleet counters, account menu
       HostsTable.tsx         # dense sortable table + column visibility
       AuditTable.tsx         # audit rows with outcome tones
       Field.tsx              # TextField / TextAreaField / SelectField / Toggle
@@ -125,6 +125,11 @@ is a single class on `<html>`. The choice is stored in `localStorage` under
 `tg-theme` and applied by `useThemeBoot()` before the first paint, so there is
 no flash of the wrong theme. `data-theme` is set as well for anything that
 prefers attribute selectors.
+
+Solid fills that must carry white text use `--tg-accent-fill` and
+`--tg-danger-fill`; the lighter `--tg-accent` and `--tg-danger` are for text,
+icons and tinted surfaces. A faint fixed mesh (`.tg-mesh`) sits behind the dark
+shell only.
 
 `prefers-reduced-motion` disables every transition and animation.
 

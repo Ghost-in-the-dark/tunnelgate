@@ -50,20 +50,20 @@ function cssColor(name: string, fallback: string): string {
 
 function terminalTheme() {
   return {
-    background: cssColor('--tg-bg', '#0b0f19'),
-    foreground: cssColor('--tg-text', '#e5e7eb'),
-    cursor: cssColor('--tg-accent', '#3b82f6'),
-    cursorAccent: cssColor('--tg-bg', '#0b0f19'),
-    selectionBackground: cssColor('--tg-accent-soft', 'rgba(59,130,246,0.30)'),
-    black: cssColor('--tg-surface', '#121826'),
-    red: cssColor('--tg-danger', '#ef4444'),
-    green: cssColor('--tg-success', '#22c55e'),
-    yellow: cssColor('--tg-warning', '#f59e0b'),
-    blue: cssColor('--tg-accent', '#3b82f6'),
-    magenta: '#a855f7',
-    cyan: '#06b6d4',
-    white: cssColor('--tg-text', '#e5e7eb'),
-    brightBlack: cssColor('--tg-faint', '#64748b'),
+    background: cssColor('--tg-bg', '#0f1418'),
+    foreground: cssColor('--tg-text', '#e8eef3'),
+    cursor: cssColor('--tg-accent', '#62cdc4'),
+    cursorAccent: cssColor('--tg-bg', '#0f1418'),
+    selectionBackground: cssColor('--tg-accent-soft', 'rgba(98,205,196,0.30)'),
+    black: cssColor('--tg-surface', '#171d23'),
+    red: cssColor('--tg-danger', '#f87171'),
+    green: cssColor('--tg-success', '#4ade80'),
+    yellow: cssColor('--tg-warning', '#f0b44c'),
+    blue: cssColor('--tg-accent', '#62cdc4'),
+    magenta: cssColor('--tg-danger', '#f87171'),
+    cyan: cssColor('--tg-accent', '#62cdc4'),
+    white: cssColor('--tg-text', '#e8eef3'),
+    brightBlack: cssColor('--tg-faint', '#8c9ca8'),
   }
 }
 

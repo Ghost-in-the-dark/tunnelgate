@@ -317,15 +317,9 @@ export function LoginPage() {
 
   return (
     <div className="relative flex min-h-full items-center justify-center overflow-hidden bg-bg px-4 py-10">
-      {/* Ambient accent glow - purely decorative, hidden from AT. */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute left-1/2 top-0 h-[420px] w-[720px] -translate-x-1/2 rounded-full bg-accent/10 blur-[120px]"
-      />
-
       <div className="relative w-full max-w-sm">
         <div className="mb-7 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg bg-accent-gradient shadow-sm">
+          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg bg-accent-fill shadow-sm">
             <Icon name="activity" size={22} className="text-white" />
           </div>
           <h1 className="text-lg font-semibold tracking-tight text-text">TunnelGate</h1>

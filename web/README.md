@@ -128,8 +128,8 @@ prefers attribute selectors.
 
 Solid fills that must carry white text use `--tg-accent-fill` and
 `--tg-danger-fill`; the lighter `--tg-accent` and `--tg-danger` are for text,
-icons and tinted surfaces. A faint fixed mesh (`.tg-mesh`) sits behind the dark
-shell only.
+icons and tinted surfaces. The palette is graphite and teal with no gradients;
+the background is a flat `--tg-bg`.
 
 `prefers-reduced-motion` disables every transition and animation.
 

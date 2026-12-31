@@ -269,8 +269,8 @@ function AccountTab() {
                 className={cn(
                   'h-3.5 w-3.5 rounded-sm border',
                   option === 'dark'
-                    ? 'border-slate-700 bg-slate-900'
-                    : 'border-slate-300 bg-white',
+                    ? 'tg-swatch-dark border-border-strong'
+                    : 'tg-swatch-light border-border',
                 )}
               />
               {option === 'dark' ? 'Dark' : 'Light'}

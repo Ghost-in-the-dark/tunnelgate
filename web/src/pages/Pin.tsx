@@ -135,11 +135,9 @@ export function PinPage() {
 
   return (
     <div className="relative flex min-h-full items-center justify-center overflow-hidden bg-bg px-4 py-10">
-      <div className="pointer-events-none absolute left-1/2 top-0 h-[420px] w-[720px] -translate-x-1/2 rounded-full bg-accent/10 blur-[120px]" aria-hidden="true" />
-
       <div className="relative w-full max-w-sm">
         <div className="mb-7 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg bg-accent-gradient shadow-sm">
+          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg bg-accent-fill shadow-sm">
             <Icon name="shield" size={22} className="text-white" />
           </div>
           <h1 className="text-lg font-semibold tracking-tight text-text">TunnelGate</h1>

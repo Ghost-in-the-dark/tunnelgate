@@ -45,10 +45,6 @@ export default {
         card: '0 1px 2px 0 rgb(0 0 0 / 0.35), 0 1px 3px 0 rgb(0 0 0 / 0.2)',
         pop: '0 10px 30px -10px rgb(0 0 0 / 0.7)',
       },
-      backgroundImage: {
-        accent: 'linear-gradient(135deg, rgb(var(--tg-accent-fill)) 0%, rgb(var(--tg-accent-2)) 100%)',
-        'rail-active': 'linear-gradient(180deg, rgb(var(--tg-accent) / 0.25), rgb(var(--tg-accent) / 0.02))',
-      },
       transitionDuration: {
         DEFAULT: '140ms',
       },

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api, clearSession, friendlyMessage } from '../lib/api'
@@ -44,6 +45,9 @@ export function AppShell() {
   const toast = useToast()
   const [userMenu, setUserMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const accountBtnRef = useRef<HTMLButtonElement>(null)
+  const accountMenuRef = useRef<HTMLDivElement>(null)
+  const [accountPos, setAccountPos] = useState<{ top: number; left: number } | null>(null)
   const [dismissedUpdate, setDismissedUpdate] = useLocalStorage<string | null>(
     'tg.updateNotice.version',
     null,
@@ -70,7 +74,10 @@ export function AppShell() {
   useEffect(() => {
     if (!userMenu) return
     const close = (e: MouseEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setUserMenu(false)
+      const target = e.target as Node
+      if (!menuRef.current?.contains(target) && !accountMenuRef.current?.contains(target)) {
+        setUserMenu(false)
+      }
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setUserMenu(false)
@@ -81,6 +88,42 @@ export function AppShell() {
       document.removeEventListener('mousedown', close)
       document.removeEventListener('keydown', onKey)
     }
+  }, [userMenu])
+
+  // The account menu is portalled out of the sidebar: the rail scrolls, so an
+  // absolutely positioned child would be clipped at its edge.
+  const placeAccountMenu = () => {
+    const btn = accountBtnRef.current
+    const list = accountMenuRef.current
+    if (!btn || !list) return
+    const b = btn.getBoundingClientRect()
+    const l = list.getBoundingClientRect()
+    const gap = 8
+    const mobile = window.matchMedia('(max-width: 767px)').matches
+    // The account button is at the bottom edge on both layouts, so the menu
+    // always opens upward; on mobile it is right-aligned to the trigger.
+    // Below md the rail collapses to a bottom bar (Tailwind's md breakpoint).
+    const left = mobile
+      ? Math.max(gap, Math.min(b.right - l.width, window.innerWidth - l.width - gap))
+      : Math.max(gap, Math.min(b.left, window.innerWidth - l.width - gap))
+    const top = Math.max(gap, b.top - l.height - gap)
+    setAccountPos({ top, left })
+  }
+  useLayoutEffect(() => {
+    if (!userMenu) return
+    placeAccountMenu()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userMenu])
+  useEffect(() => {
+    if (!userMenu) return
+    const onScroll = () => placeAccountMenu()
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onScroll)
+    return () => {
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onScroll)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userMenu])
 
   const logout = async () => {
@@ -102,7 +145,6 @@ export function AppShell() {
 
   return (
     <div className="relative flex h-dvh min-h-0 overflow-hidden bg-bg max-md:pb-14">
-      <div aria-hidden="true" className="tg-mesh pointer-events-none fixed inset-0 -z-10" />
       <a href="#main" className="tg-skip-link">
         Skip to content
       </a>
@@ -111,13 +153,13 @@ export function AppShell() {
       <nav
         aria-label="Primary"
         className={cn(
-          'z-20 flex shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border/80 bg-surface/60 py-3 backdrop-blur',
+          'relative z-20 flex shrink-0 flex-col gap-0.5 overflow-y-auto overflow-x-hidden border-r border-border/80 bg-surface/60 py-3',
           'w-52 px-2.5 max-md:w-auto max-md:px-2',
           'max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:h-14 max-md:w-auto max-md:flex-row max-md:items-center max-md:justify-around max-md:gap-0 max-md:overflow-hidden max-md:border-r-0 max-md:border-t max-md:bg-surface/95 max-md:px-2 max-md:py-0',
         )}
       >
         <div className="mb-4 flex items-center gap-2.5 px-1 max-md:hidden">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-gradient shadow-sm">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-fill shadow-sm">
             <Icon name="activity" size={18} className="text-white" />
           </div>
           <div className="min-w-0">
@@ -156,25 +198,40 @@ export function AppShell() {
 
         <div className="mt-auto pt-3 max-md:ml-auto max-md:mt-0 max-md:pt-0" ref={menuRef}>
           <button
+            ref={accountBtnRef}
             type="button"
             onClick={() => setUserMenu((v) => !v)}
             aria-haspopup="menu"
             aria-expanded={userMenu}
+            aria-controls={userMenu ? 'account-menu' : undefined}
             aria-label={`Account menu for ${user?.username ?? 'user'}`}
-            className="flex flex-col items-center gap-1 rounded-lg border border-border bg-surface-2 p-2 transition-colors hover:border-border-strong max-md:border-0 max-md:bg-transparent max-md:p-0"
+            className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface-2 p-2 text-left transition-colors hover:border-border-strong max-md:w-auto max-md:flex-col max-md:justify-center max-md:border-0 max-md:bg-transparent max-md:p-0"
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-full border border-border-strong bg-surface-3 text-xs font-semibold uppercase text-text max-md:h-10 max-md:w-10">
               {(user?.display_name ?? user?.username ?? '?').slice(0, 2)}
             </span>
-            <span className="max-w-full truncate text-2xs text-muted max-md:hidden">
-              {user?.username}
+            <span className="min-w-0 flex-1 max-md:hidden">
+              <span className="block truncate text-xs font-medium text-text">
+                {user?.display_name ?? user?.username}
+              </span>
+              <span className="block truncate text-2xs text-muted">{user?.username}</span>
             </span>
+            <Icon name="more" size={14} className="shrink-0 text-faint max-md:hidden" />
           </button>
+        </div>
 
-          {userMenu ? (
+        {userMenu
+          ? createPortal(
             <div
+              ref={accountMenuRef}
+              id="account-menu"
               role="menu"
-              className="absolute bottom-3 left-52 z-50 ml-1 w-56 animate-pop-in rounded-lg border border-border bg-surface p-1 shadow-pop max-md:bottom-16 max-md:left-auto max-md:right-2 max-md:ml-0"
+              aria-label="Account"
+              style={accountPos ? { top: accountPos.top, left: accountPos.left } : undefined}
+              className={cn(
+                'fixed z-50 w-56 animate-pop-in rounded-lg border border-border bg-surface p-1 shadow-pop',
+                accountPos ? '' : 'invisible',
+              )}
             >
               <div className="border-b border-border px-2 py-2">
                 <div className="truncate text-xs font-medium text-text">
@@ -208,9 +265,10 @@ export function AppShell() {
                 <Icon name="logout" size={13} />
                 Sign out
               </button>
-            </div>
-          ) : null}
-        </div>
+            </div>,
+            document.body,
+          )
+          : null}
       </nav>
 
       {/* ---------------------------------------------------------- content */}
@@ -263,7 +321,7 @@ export function TopBar({
   }, [onSearchChange])
 
   return (
-    <header className="z-10 flex h-12 shrink-0 items-center gap-2 border-b border-border/80 bg-surface/50 px-2 backdrop-blur md:h-14 md:gap-4 md:px-4">
+    <header className="z-10 flex h-12 shrink-0 items-center gap-2 border-b border-border/80 bg-surface/50 px-2 md:h-14 md:gap-4 md:px-4">
       <div className="relative min-w-0 max-w-md flex-1">
         <Icon
           name="search"

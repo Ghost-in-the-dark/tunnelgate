@@ -8,6 +8,28 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.11.4] - 2026-12-31
+
+### Fixed
+
+- **Account menu clipped by the sidebar.** The menu now renders in a portal positioned
+  against the account button instead of inside the scrolling rail, so it is not cut off
+  at the sidebar edge; the rail no longer shows a horizontal scrollbar and the account
+  button shows the display name, username and its initials.
+
+### Changed
+
+- **Graphite and teal palette.** Replaced the violet-navy theme with a graphite and teal
+  palette and removed every gradient: the accent logo tile is a solid fill, the mesh
+  background and the decorative login glow are gone, the xterm ANSI palette uses the
+  theme tokens (no purple), and the favicon/theme-color follow the new accent. Both the
+  dark and light themes keep WCAG AA contrast.
+
+### Upgrade notes
+
+- Panel-only release: no database changes, no agent changes (`CLIENT_VERSION` stays 1.4),
+  no new settings. Rebuild the SPA on upgrade as usual.
+
 ## [1.11.3] - 2026-12-31
 
 ### Added

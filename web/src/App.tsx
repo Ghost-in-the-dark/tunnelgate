@@ -68,7 +68,7 @@ function BootSplash() {
   return (
     <div className="flex h-full items-center justify-center bg-bg">
       <div className="flex flex-col items-center gap-3">
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-gradient shadow-card">
+        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-fill shadow-card">
           <Icon name="activity" size={20} className="text-white" />
         </div>
         <div className="flex items-center gap-2 text-2xs text-muted">

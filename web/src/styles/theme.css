@@ -2,10 +2,11 @@
  *
  * Colours are stored as space-separated RGB triplets so Tailwind's `/opacity`
  * modifier keeps working (`bg-surface/60`) and a theme swap is one class.
- * Contrast was checked against WCAG AA: dark text/surface 14.3:1, muted 8.2:1,
- * faint 6.3:1 (4.6:1 on raised), accent text 6.9:1 (5.0:1 on raised), white on
- * accent-fill 5.7:1, white on danger-fill 5.5:1, tinted pills >= 4.9:1.
- * Light theme: text/surface 17.4:1, muted 7.6:1, faint 5.7:1, accent 5.7:1.
+ * Graphite and teal palette with no gradients or purple hues. Contrast was
+ * checked against WCAG AA: dark text/surface 14.5:1, muted 8.1:1, faint 6.0:1
+ * (4.6:1 on raised), accent text 8.9:1 (6.8:1 on raised), white on accent-fill
+ * 6.0:1, white on danger-fill 6.5:1, tinted pills >= 5.3:1.
+ * Light theme: text/surface 17.6:1, muted 7.3:1, faint 6.1:1, accent 6.4:1.
  */
 @tailwind base;
 @tailwind components;
@@ -14,46 +15,44 @@
 @layer base {
   :root,
   [data-theme='dark'] {
-    --tg-bg: 10 8 32; /* #0a0820 */
-    --tg-surface: 26 31 58; /* #1a1f3a */
-    --tg-surface-2: 34 42 82;
-    --tg-surface-3: 45 53 97; /* #2d3561 */
-    --tg-border: 45 53 97; /* #2d3561 */
-    --tg-border-strong: 107 120 181; /* #6b78b5 */
-    --tg-text: 238 241 255; /* #eef1ff */
-    --tg-muted: 174 184 219; /* secondary text, 8.2:1 on surface */
-    --tg-faint: 149 161 201; /* tertiary text, still >= 4.5:1 on every surface */
-    --tg-accent: 138 165 255; /* #8aa5ff - text/icon accent on dark */
-    --tg-accent-fill: 59 91 219; /* #3b5bdb - solid fills, white text 5.7:1 */
-    --tg-accent-2: 160 140 250;
-    --tg-accent-soft: 34 48 106;
-    --tg-success: 61 214 140;
-    --tg-warning: 245 178 60;
-    --tg-danger: 251 138 138;
-    --tg-danger-fill: 197 48 48; /* #c53030 - solid danger fill, white 5.5:1 */
+    --tg-bg: 15 20 24; /* #0f1418 */
+    --tg-surface: 23 29 35; /* #171d23 */
+    --tg-surface-2: 30 38 48; /* #1e2630 */
+    --tg-surface-3: 41 50 60; /* #29323c */
+    --tg-border: 42 52 63; /* #2a343f */
+    --tg-border-strong: 107 125 140; /* #6b7d8c */
+    --tg-text: 232 238 243; /* #e8eef3 */
+    --tg-muted: 168 181 192; /* secondary text, 8.1:1 on surface */
+    --tg-faint: 140 156 168; /* tertiary text, still >= 4.5:1 on every surface */
+    --tg-accent: 98 205 196; /* #62cdc4 - text/icon accent on dark */
+    --tg-accent-fill: 15 111 106; /* #0f6f6a - solid fills, white text 6.0:1 */
+    --tg-accent-soft: 18 64 64; /* #124040 */
+    --tg-success: 74 222 128;
+    --tg-warning: 240 180 76;
+    --tg-danger: 248 113 113;
+    --tg-danger-fill: 185 28 28; /* #b91c1c - solid danger fill, white 6.5:1 */
     color-scheme: dark;
   }
 
   /* Optional light theme: same token names, opposite values. Enabled by
      adding `light` to <html>; nothing else in the app changes. */
   html.light {
-    --tg-bg: 244 245 251;
+    --tg-bg: 244 246 247; /* #f4f6f7 */
     --tg-surface: 255 255 255;
-    --tg-surface-2: 238 240 248;
-    --tg-surface-3: 226 230 244;
-    --tg-border: 214 219 238;
-    --tg-border-strong: 120 135 176;
-    --tg-text: 20 24 49;
-    --tg-muted: 74 83 114;
-    --tg-faint: 91 102 136;
-    --tg-accent: 59 91 219;
-    --tg-accent-fill: 59 91 219;
-    --tg-accent-2: 103 65 217;
-    --tg-accent-soft: 221 228 255;
-    --tg-success: 15 110 80;
-    --tg-warning: 143 77 0;
-    --tg-danger: 185 40 40;
-    --tg-danger-fill: 185 40 40;
+    --tg-surface-2: 234 240 242; /* #eaf0f2 */
+    --tg-surface-3: 221 230 234; /* #dde6ea */
+    --tg-border: 210 220 225; /* #d2dce1 */
+    --tg-border-strong: 95 116 128; /* #5f7480 */
+    --tg-text: 18 26 32; /* #121a20 */
+    --tg-muted: 74 89 98; /* #4a5962 */
+    --tg-faint: 85 100 110; /* #55646e */
+    --tg-accent: 11 107 99; /* #0b6b63 */
+    --tg-accent-fill: 11 107 99; /* #0b6b63 */
+    --tg-accent-soft: 215 239 235; /* #d7efeb */
+    --tg-success: 15 110 80; /* #0f6e50 */
+    --tg-warning: 143 77 0; /* #8f4d00 */
+    --tg-danger: 185 28 28; /* #b91c1c */
+    --tg-danger-fill: 185 28 28; /* #b91c1c */
     color-scheme: light;
   }
 
@@ -150,27 +149,16 @@
     @apply not-sr-only fixed left-3 top-3 z-50;
   }
 
-  /* Ambient mesh behind the content (dark theme only): a faint grid fading out
-     toward the bottom, plus two soft accent washes. Decorative, pointer-none. */
-  .tg-mesh {
-    background-color: transparent;
-    background-image:
-      linear-gradient(rgb(var(--tg-accent) / 0.07) 1px, transparent 1px),
-      linear-gradient(90deg, rgb(var(--tg-accent) / 0.07) 1px, transparent 1px),
-      radial-gradient(circle at 18% 8%, rgb(var(--tg-accent-2) / 0.18), transparent 44%),
-      radial-gradient(circle at 86% 0%, rgb(var(--tg-accent) / 0.16), transparent 42%);
-    background-size:
-      48px 48px,
-      48px 48px,
-      100% 100%,
-      100% 100%;
-    -webkit-mask-image: radial-gradient(ellipse at 50% 0%, black 35%, transparent 88%);
-    mask-image: radial-gradient(ellipse at 50% 0%, black 35%, transparent 88%);
+  /* Static previews for the theme picker. These mirror --tg-bg for each theme;
+     a swatch has to show a theme that is not active, so it cannot read the token. */
+  /* ds-allow-hardcode:start */
+  .tg-swatch-dark {
+    background-color: #0f1418;
   }
-
-  html.light .tg-mesh {
-    display: none;
+  .tg-swatch-light {
+    background-color: #f4f6f7;
   }
+  /* ds-allow-hardcode:end */
 }
 
 /* On-screen terminal keys and the xterm textarea share a phone keyboard. */

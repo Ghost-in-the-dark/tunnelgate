@@ -49,8 +49,7 @@ placeholder rather than a dead link.
 
 ## 4. Shell
 
-A 208px labelled sidebar on the left over a faint accent mesh, a 56px glass top
-bar, then the page.
+A 208px labelled sidebar on the left, a 56px top bar, then the page.
 
 - Sidebar: the product mark and "Control panel" caption on top, then the
   destinations grouped under **Overview**, **Operations** and **System** with the
@@ -67,7 +66,8 @@ bar, then the page.
   button. Dismissal is remembered per release version in local storage, so the
   next release brings the notice back; the Settings card below stays
   authoritative either way.
-- Account menu: identity, role, sign out.
+- Account menu: identity, role, sign out. It is portalled out of the sidebar so
+  the scrolling rail cannot clip it.
 
 ## 5. Screen by screen
 
@@ -337,7 +337,7 @@ switch is one class on `<html>`.
 | `--tg-bg` `--tg-surface` `--tg-surface-2/3` | page, card, raised, hover |
 | `--tg-border` `--tg-border-strong` | hairlines, hover borders |
 | `--tg-text` `--tg-muted` `--tg-faint` | primary, secondary, tertiary text |
-| `--tg-accent` `--tg-accent-2` | interactive accent, gradient partner |
+| `--tg-accent` | interactive accent for text, icons and tinted surfaces |
 | `--tg-accent-fill` `--tg-danger-fill` | solid fills (primary/danger buttons, active nav) that keep white text at AA |
 | `--tg-success` `--tg-warning` `--tg-danger` | state colours, always paired with a word |
 

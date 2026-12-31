@@ -91,6 +91,12 @@ export function uptime(seconds: number | null | undefined): string {
   return humanDuration(seconds)
 }
 
+/** Display a version with one leading "v": the release tag already carries it, __version__ does not. */
+export function versionTag(version: string | null | undefined): string {
+  if (!version) return '—'
+  return version.startsWith('v') ? version : `v${version}`
+}
+
 /** "eth0"(mac)-style display: group pairs, uppercase, tolerate "aa-bb" input. */
 export function formatMac(mac: string | null | undefined): string {
   if (!mac) return '—'

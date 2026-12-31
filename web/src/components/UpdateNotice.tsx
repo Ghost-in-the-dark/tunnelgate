@@ -1,5 +1,6 @@
 import { Button } from './Button'
 import { Icon } from './Icon'
+import { versionTag } from '../lib/format'
 import type { UpdateStatus } from '../lib/types'
 
 /**
@@ -27,8 +28,8 @@ export function UpdateNotice({
     >
       <Icon name="alert" size={13} />
       <span className="min-w-0 flex-1">
-        TunnelGate <span className="font-mono">{status.latest_version}</span> is available
-        <span className="hidden text-accent/70 sm:inline"> (you are running {status.current_version})</span>
+        TunnelGate <span className="font-mono">{versionTag(status.latest_version)}</span> is available
+        <span className="hidden text-accent/70 sm:inline"> (you are running {versionTag(status.current_version)})</span>
       </span>
       <Button variant="secondary" size="sm" onClick={onOpen}>
         Release notes

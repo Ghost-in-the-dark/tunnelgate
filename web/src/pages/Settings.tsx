@@ -14,7 +14,7 @@ import type {
 import { useAuth, useLocalStorage } from '../lib/hooks'
 import { cn } from '../lib/cn'
 import { copyText } from '../lib/clipboard'
-import { absoluteTime, relativeTime } from '../lib/format'
+import { absoluteTime, relativeTime, versionTag } from '../lib/format'
 import {
   PASSKEY_UNSUPPORTED_MESSAGE,
   createPasskey,
@@ -1853,7 +1853,7 @@ function PanelTab() {
           <h2 className="text-xs font-medium text-text">Updates</h2>
           {update ? (
             update.available && update.latest_version ? (
-              <Badge tone="accent" mono>v{update.latest_version} available</Badge>
+              <Badge tone="accent" mono>{versionTag(update.latest_version)} available</Badge>
             ) : update.enabled ? (
               <Badge tone="success">up to date</Badge>
             ) : (
@@ -1876,7 +1876,7 @@ function PanelTab() {
           <div className="space-y-2 p-3.5 text-xs">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted">
               <span>
-                Running <span className="font-mono text-text">v{update.current_version}</span>
+                Running <span className="font-mono text-text">{versionTag(update.current_version)}</span>
               </span>
               {update.checked_at ? (
                 <span title={absoluteTime(update.checked_at)}>
@@ -1894,12 +1894,12 @@ function PanelTab() {
               <InlineAlert tone="warning" title="The release feed could not be reached">
                 {update.error}
                 {update.latest_version ? (
-                  <> Last known release: <span className="font-mono">{update.latest_version}</span>.</>
+                  <> Last known release: <span className="font-mono">{versionTag(update.latest_version)}</span>.</>
                 ) : null}
               </InlineAlert>
             ) : update.available && update.latest_version ? (
               <p className="leading-relaxed text-muted">
-                Release <span className="font-mono text-text">v{update.latest_version}</span> is newer
+                Release <span className="font-mono text-text">{versionTag(update.latest_version)}</span> is newer
                 than this panel. Upgrade with <span className="font-mono">scripts/update.sh</span>
                 (see <span className="font-mono">docs/OPERATIONS.md</span>).
               </p>
@@ -1916,7 +1916,7 @@ function PanelTab() {
                 className="inline-flex items-center gap-1 text-accent hover:underline"
               >
                 <Icon name="external" size={11} />
-                Release notes for {update.latest_version}
+                Release notes for {versionTag(update.latest_version)}
               </a>
             ) : null}
           </div>

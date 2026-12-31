@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.db import session_scope
 from app.services import agent_endpoint
+from tests.conftest import login_and_enrol
 
 URL = "/api/v1/settings/agent-endpoint"
 
@@ -22,11 +23,11 @@ def csrf(client: TestClient) -> str:
 
 
 def login(client: TestClient, username: str, password: str) -> None:
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    r = login_and_enrol(client, username, password)
     assert r.status_code == 200, r.text
-    # The token is no longer in the body; login writes it to the csrf cookie and mutating
-    # routes need it back in the header as well (double submit).
-    client.headers[get_settings().csrf_header] = r.cookies[get_settings().csrf_cookie_name]
+    # For an account with no MFA the returned response is the enrolment enable response, and
+    # login_and_enrol already wrote both cookies and synced the CSRF header.
+    client.headers[get_settings().csrf_header] = client.cookies[get_settings().csrf_cookie_name]
 
 
 def stored_value():

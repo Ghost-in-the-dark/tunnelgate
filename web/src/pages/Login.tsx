@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, DEFAULT_RETRY_AFTER, api, friendlyMessage, setSession } from '../lib/api'
-import type { LoginResult, MfaMethod, MfaRequired, Session } from '../lib/types'
+import type { LoginResult, MfaEnrolRequired, MfaMethod, MfaRequired, Session, TotpSetup } from '../lib/types'
 import { useAuth } from '../lib/hooks'
 import { PASSKEY_UNSUPPORTED_MESSAGE, getPasskey, isPasskeySupported } from '../lib/webauthn'
+import { copyText } from '../lib/clipboard'
 import { Button } from '../components/Button'
 import { Modal } from '../components/Modal'
 import { TextField } from '../components/Field'
 import { InlineAlert } from '../components/States'
 import { Icon } from '../components/Icon'
+import { useToast } from '../components/Toast'
 
 interface LocationState {
   from?: { pathname: string; search?: string }
@@ -27,6 +29,10 @@ function safeNext(raw: string | null): string | null {
 
 function isMfaRequired(result: LoginResult): result is MfaRequired {
   return 'mfa_required' in result && result.mfa_required === true
+}
+
+function isMfaEnrolRequired(result: LoginResult): result is MfaEnrolRequired {
+  return 'mfa_enrolment_required' in result && result.mfa_enrolment_required === true
 }
 
 /** Pick the first second factor the server offered that this browser can actually complete. */
@@ -53,6 +59,17 @@ export function LoginPage() {
   const [mfa, setMfa] = useState<MfaRequired | null>(null)
   const [mfaMode, setMfaMode] = useState<'totp' | 'recovery'>('totp')
   const [code, setCode] = useState('')
+  // Mandatory-MFA enrolment: an account without a second factor cannot finish signing in,
+  // so the login page carries the TOTP setup (password re-check, then first code).
+  const [enrol, setEnrol] = useState<MfaEnrolRequired | null>(null)
+  const [enrolSetup, setEnrolSetup] = useState<TotpSetup | null>(null)
+  const [enrolPassword, setEnrolPassword] = useState('')
+  const [enrolCode, setEnrolCode] = useState('')
+  const [enrolError, setEnrolError] = useState<string | null>(null)
+  const [enrolRecoveryCodes, setEnrolRecoveryCodes] = useState<string[] | null>(null)
+  const [enrolSession, setEnrolSession] = useState<Session | null>(null)
+  const toast = useToast()
+  const enrolCodeRef = useRef<HTMLInputElement>(null)
   const usernameRef = useRef<HTMLInputElement>(null)
   const codeRef = useRef<HTMLInputElement>(null)
   const passkeySupported = useMemo(() => isPasskeySupported(), [])
@@ -79,8 +96,12 @@ export function LoginPage() {
   }, [])
 
   useEffect(() => {
-    if (mfa) codeRef.current?.focus()
-  }, [mfa, mfaMode])
+    if (mfa || enrol) codeRef.current?.focus()
+  }, [mfa, mfaMode, enrol])
+
+  useEffect(() => {
+    if (enrolSetup) enrolCodeRef.current?.focus()
+  }, [enrolSetup])
 
   const state = location.state as LocationState | null
   const fromState = state?.from ? `${state.from.pathname}${state.from.search ?? ''}` : null
@@ -141,9 +162,89 @@ export function LoginPage() {
 
   const resetToPasswordStep = () => {
     setMfa(null)
+    setEnrol(null)
+    setEnrolSetup(null)
+    setEnrolPassword('')
+    setEnrolCode('')
+    setEnrolError(null)
     setCode('')
     setFieldError({})
     setPassword('')
+  }
+
+  const enrolFailure = (err: unknown) => {
+    if (err instanceof ApiError && err.code === 'mfa_expired') {
+      resetToPasswordStep()
+      setError(EXPIRED_MESSAGE)
+      return
+    }
+    if (err instanceof ApiError && err.status === 403 && err.code === 'invalid_credentials') {
+      setEnrolError('Current password is not correct.')
+      return
+    }
+    if (err instanceof ApiError && err.status === 429) {
+      setRetryAfter(err.retryAfter ?? DEFAULT_RETRY_AFTER)
+      setEnrolError(null)
+      return
+    }
+    setEnrolError(friendlyMessage(err))
+  }
+
+  const startEnrol = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!enrol || submitting || retryAfter !== null) return
+    if (!enrolPassword) {
+      setEnrolError('Enter your current password.')
+      return
+    }
+    setSubmitting(true)
+    setEnrolError(null)
+    try {
+      const setup = await api.enrolTotpSetup(enrol.challenge_token, enrolPassword)
+      setEnrolSetup(setup)
+      setEnrolPassword('')
+    } catch (err) {
+      enrolFailure(err)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const completeEnrol = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!enrol || !enrolSetup || submitting || retryAfter !== null) return
+    const trimmed = enrolCode.trim()
+    if (!/^\d{6}$/.test(trimmed)) {
+      setEnrolError('Enter the 6-digit code from your authenticator app.')
+      return
+    }
+    setSubmitting(true)
+    setEnrolError(null)
+    try {
+      const result = await api.enrolTotpEnable(enrol.challenge_token, trimmed)
+      const session = await api.me()
+      setEnrol(null)
+      setEnrolSetup(null)
+      setEnrolCode('')
+      setEnrolRecoveryCodes(Array.isArray(result.recovery_codes) ? result.recovery_codes : [])
+      setEnrolSession(session)
+    } catch (err) {
+      enrolFailure(err)
+      setEnrolCode('')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const closeRecoveryCodes = () => {
+    setEnrolRecoveryCodes(null)
+    // The recovery codes are shown once; only then does the session continue to the usual
+    // "keep this device signed in?" prompt.
+    if (enrolSession) {
+      const session = enrolSession
+      setEnrolSession(null)
+      setRememberPrompt({ dest: from, session })
+    }
   }
 
   const finishSignIn = (session: Session, dest: string) => {
@@ -193,6 +294,15 @@ export function LoginPage() {
         setMfa(result)
         setMfaMode(initialMfaMode(result.methods))
         setCode('')
+        return
+      }
+      if (isMfaEnrolRequired(result)) {
+        // No second factor yet: the panel will not open a session until one is enrolled.
+        setEnrol(result)
+        setEnrolSetup(null)
+        setEnrolPassword('')
+        setEnrolCode('')
+        setEnrolError(null)
         return
       }
       // `from` is history state recorded by RequireAuth or a same-origin path vetted by
@@ -347,7 +457,168 @@ export function LoginPage() {
             </InlineAlert>
           ) : null}
 
-          {mfa ? (
+          {enrol ? (
+            enrolSetup ? (
+              <form onSubmit={completeEnrol} noValidate>
+                <div className="mb-3 flex items-start gap-2">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded border border-accent/35 bg-accent/10 text-accent">
+                    <Icon name="shield" size={14} />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-xs font-medium text-text">Set up two-factor authentication</h2>
+                    <p className="mt-0.5 text-2xs leading-relaxed text-muted">
+                      Signing in requires a second factor. Add TunnelGate to an authenticator app on
+                      your device, then enter the code it shows.
+                    </p>
+                  </div>
+                </div>
+
+                {enrolError ? (
+                  <InlineAlert tone="danger" className="mb-3">
+                    {enrolError}
+                  </InlineAlert>
+                ) : null}
+
+                <div className="space-y-3">
+                  <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+                    {enrolSetup.qr_svg ? (
+                      <img
+                        src={enrolSetup.qr_svg}
+                        alt="QR code for the authenticator app"
+                        width={168}
+                        height={168}
+                        className="h-40 w-40 shrink-0 rounded border border-border bg-white p-1.5"
+                      />
+                    ) : null}
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div>
+                        <div className="text-2xs font-medium text-text">Secret key</div>
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <code className="block min-w-0 flex-1 break-all rounded border border-border bg-surface-2 px-2 py-1.5 font-mono text-2xs text-text">
+                            {enrolSetup.secret}
+                          </code>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            icon="copy"
+                            onClick={() => {
+                              void copyText(enrolSetup.secret).then((ok) => {
+                                if (ok) toast.success('Secret copied.')
+                                else toast.error('Could not copy. Select the text and copy it manually.')
+                              })
+                            }}
+                          >
+                            Copy
+                          </Button>
+                        </div>
+                        <p className="mt-1 text-3xs leading-relaxed text-muted">
+                          Or enter the secret manually in your app if you cannot scan the code.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <TextField
+                    ref={enrolCodeRef}
+                    label="Authenticator code"
+                    name="enrol_totp_code"
+                    markOptional={false}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                    placeholder="000000"
+                    maxLength={6}
+                    value={enrolCode}
+                    onChange={(e) => setEnrolCode(e.target.value.replace(/\D/gu, '').slice(0, 6))}
+                    disabled={submitting || retryAfter !== null}
+                    hint="Six digits from your authenticator app."
+                  />
+                </div>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="mt-4 w-full justify-center"
+                  loading={submitting}
+                  disabled={retryAfter !== null}
+                >
+                  {submitting ? 'Verifying…' : 'Enable two-factor and sign in'}
+                </Button>
+
+                <button
+                  type="button"
+                  className="mt-3 w-full text-center text-2xs text-muted underline-offset-2 hover:text-text hover:underline"
+                  onClick={() => {
+                    resetToPasswordStep()
+                    setError(null)
+                  }}
+                  disabled={submitting}
+                >
+                  Use a different account
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={startEnrol} noValidate>
+                <div className="mb-3 flex items-start gap-2">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded border border-accent/35 bg-accent/10 text-accent">
+                    <Icon name="shield" size={14} />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-xs font-medium text-text">Two-factor authentication is required</h2>
+                    <p className="mt-0.5 text-2xs leading-relaxed text-muted">
+                      This account has no second factor yet. Set one up now to finish signing in.
+                    </p>
+                  </div>
+                </div>
+
+                {enrolError ? (
+                  <InlineAlert tone="danger" className="mb-3">
+                    {enrolError}
+                  </InlineAlert>
+                ) : null}
+
+                <TextField
+                  label="Current password"
+                  name="enrol_password"
+                  type="password"
+                  autoComplete="current-password"
+                  markOptional={false}
+                  required
+                  value={enrolPassword}
+                  onChange={(e) => setEnrolPassword(e.target.value)}
+                  disabled={submitting}
+                  hint="Confirm it is you before creating a second factor."
+                />
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  className="mt-4 w-full justify-center"
+                  loading={submitting}
+                  disabled={retryAfter !== null}
+                >
+                  {submitting ? 'Checking…' : 'Set up an authenticator app'}
+                </Button>
+
+                <button
+                  type="button"
+                  className="mt-3 w-full text-center text-2xs text-muted underline-offset-2 hover:text-text hover:underline"
+                  onClick={() => {
+                    resetToPasswordStep()
+                    setError(null)
+                  }}
+                  disabled={submitting}
+                >
+                  Use a different account
+                </button>
+              </form>
+            )
+          ) : mfa ? (
             <form onSubmit={verifyCode} noValidate>
               <div className="mb-3 flex items-start gap-2">
                 <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded border border-accent/35 bg-accent/10 text-accent">
@@ -648,6 +919,50 @@ export function LoginPage() {
           a device you trust and that only you use. You can always sign out from the menu, which
           ends the session on this device.
         </p>
+      </Modal>
+
+      <Modal
+        open={enrolRecoveryCodes !== null}
+        onClose={closeRecoveryCodes}
+        title="Save your recovery codes"
+        description="These codes are shown once. Each one signs you in if you lose your authenticator."
+        size="sm"
+        dismissOnBackdrop={false}
+        footer={
+          <Button variant="primary" onClick={closeRecoveryCodes} data-autofocus>
+            I have saved them
+          </Button>
+        }
+      >
+        {enrolRecoveryCodes ? (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-1.5 rounded border border-border bg-surface-2 p-2.5 font-mono text-2xs text-text">
+              {enrolRecoveryCodes.map((c) => (
+                <span key={c} className="tabular-nums">
+                  {c}
+                </span>
+              ))}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              icon="copy"
+              onClick={() => {
+                void copyText(enrolRecoveryCodes.join('\n')).then((ok) => {
+                  if (ok) toast.success('Recovery codes copied.')
+                  else toast.error('Could not copy. Select the codes and copy them manually.')
+                })
+              }}
+            >
+              Copy all
+            </Button>
+            <p className="text-2xs leading-relaxed text-muted">
+              Store them offline and separately from this device. You can generate new ones from
+              Settings after signing in.
+            </p>
+          </div>
+        ) : null}
       </Modal>
     </div>
   )

@@ -13,9 +13,10 @@ os.environ.setdefault("TUNNELGATE_ENV_FILE", "/nonexistent/.env")
 
 from fastapi.testclient import TestClient
 
-from app.config import Settings, get_settings, set_settings_override
+from app.config import Settings, get_settings, set_settings_override, utcnow
 from app.db import init_db, reset_for_tests, session_scope
 from app.main import create_app
+from app.schemas import UserOut
 from app.security import hash_password
 
 ADMIN_PASSWORD = "admin-t3st-pass"
@@ -137,21 +138,96 @@ def db(settings: Settings):
         yield session
 
 
+def mint_session(client: TestClient, username: str = "admin"):
+    """Attach a valid panel session to the client without going through sign-in.
+
+    Sign-in always demands a second factor, so an admin fixture that needs to stay MFA-less
+    (the MFA and PIN tests enrol and verify the factor themselves) creates the session row
+    directly and mirrors both cookies into the client, exactly what a completed login would
+    have left in the jar.
+    """
+    from app.models import PanelSession, User
+    from app.security import hash_token, new_token
+
+    token = new_token()
+    csrf_token = new_token(24)
+    with session_scope() as s:
+        user = s.query(User).filter_by(username=username).one_or_none()
+        assert user is not None, f"no such user: {username}"
+        s.add(
+            PanelSession(
+                user_id=user.id,
+                token_hash=hash_token(token),
+                csrf_token=csrf_token,
+                expires_at=utcnow().replace(year=utcnow().year + 1),
+            )
+        )
+        s.flush()
+        s.expunge(user)
+    settings = get_settings()
+    # Same domain/path the login response would carry, so a later login that rewrites the
+    # cookies does not leave a second, domainless copy under the same name.
+    _set_client_cookie(client, settings.cookie_name, token)
+    _set_client_cookie(client, settings.csrf_cookie_name, csrf_token)
+    client.headers[settings.csrf_header] = csrf_token
+    client.csrf_token = csrf_token  # type: ignore[attr-defined]
+    return user
+
+
+def login_and_enrol(client: TestClient, username: str, password: str, *, enrol: bool = True):
+    """Sign in the way the panel requires now: password, then a second factor.
+
+    For an account with no factor, POST /login answers mfa_enrolment_required instead of a
+    session; this completes the TOTP enrolment through the enrolment routes and leaves the
+    client signed in. Returns the final response of the last call.
+    """
+    from app.services.mfa import totp_code
+
+    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    if r.status_code != 200 or not r.json().get("mfa_enrolment_required"):
+        _sync_csrf(client)
+        return r
+    if not enrol:
+        return r
+    token = r.json()["challenge_token"]
+    setup = client.post(
+        "/api/auth/mfa/enrol/totp/setup",
+        json={"challenge_token": token, "password": password},
+    )
+    assert setup.status_code == 200, setup.text
+    secret = setup.json()["secret"]
+    enable = client.post(
+        "/api/auth/mfa/enrol/totp/enable",
+        json={"challenge_token": token, "code": totp_code(secret)},
+    )
+    _sync_csrf(client)
+    return enable
+
+
+def _set_client_cookie(client: TestClient, name: str, value: str) -> None:
+    client.cookies.set(name, value, domain="testserver.local", path="/")
+
+
+def _cookie_value(client: TestClient, name: str) -> str | None:
+    """Last value the jar holds under that name, even if several domains carry one."""
+    value = None
+    for cookie in client.cookies.jar:
+        if cookie.name == name:
+            value = cookie.value
+    return value
+
+
+def _sync_csrf(client: TestClient) -> None:
+    """Copy the csrf cookie login wrote into the header, like the SPA does per request."""
+    token = _cookie_value(client, get_settings().csrf_cookie_name)
+    if token:
+        client.headers[settings_csrf_header()] = token
+
+
 @pytest.fixture()
 def admin_client(client: TestClient) -> TestClient:
-    r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
-    assert r.status_code == 200, r.text
-    # The token is no longer in the JSON body: login puts it in the csrf cookie beside the
-    # session cookie, and a mutating request has to carry both the cookie and the header.
-    # TestClient persists set-cookie on the login response, so this is the same value the
-    # browser would have; copying it into the header here is what the SPA does in api.ts.
-    # TestClient already stored both cookies from the login response, so they carry the real
-    # domain and path; setting them again here would add a second, domainless copy of the same
-    # name and make cookies[...] raise CookieConflict on the next read.
-    token = r.cookies[get_settings().csrf_cookie_name]
-    client.headers[settings_csrf_header()] = token
-    client.csrf_token = token  # type: ignore[attr-defined]
-    client.user = r.json()["user"]  # type: ignore[attr-defined]
+    user = mint_session(client, "admin")
+    client.user = UserOut.model_validate(user).model_dump()  # type: ignore[attr-defined]
     return client
 
 

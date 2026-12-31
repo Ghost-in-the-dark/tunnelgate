@@ -28,6 +28,7 @@ from ..errors import ApiError
 from ..models import MfaChallenge, RecoveryCode, User, UserTotp, WebAuthnCredential
 from ..schemas import (
     ChallengeOut,
+    MfaEnrolSetupIn,
     MfaStatusOut,
     MfaVerifyIn,
     PasskeyChallengeIn,
@@ -474,6 +475,125 @@ async def passkey_login_verify(
     mfa_service.consume_challenge(row)
     limiter.reset(k1, k2)
     return _complete_login(db, user, request, response, settings, method="passkey")
+
+
+# ---------------------------------------------------------------- mandatory MFA enrolment
+@router.post("/mfa/enrol/totp/setup", response_model=TotpSetupOut)
+async def enrol_totp_setup(
+    payload: MfaEnrolSetupIn,
+    request: Request,
+    db: DbSession,
+    settings: SettingsDep,
+) -> TotpSetupOut:
+    """Start the authenticator enrolment a sign-in requires when the account has no factor."""
+    ip = client_ip(request)
+    limiter, k1, k2 = _rate_limit(
+        _mfa_limiter(settings),
+        ip=ip,
+        extra=payload.challenge_token[:16],
+        request=request,
+        db=db,
+        settings=settings,
+    )
+    row = mfa_service.load_challenge(db, payload.challenge_token, purposes=("login_enrol",))
+    user = db.get(User, row.user_id) if row.user_id is not None else None
+    if user is None or not user.is_active:
+        raise ApiError(401, "mfa_expired", "This sign-in attempt has expired; sign in again")
+    if not verify_password(payload.password, user.password_hash):
+        limiter.hit(k1, k2)
+        audit_record(
+            db,
+            "auth.mfa_failed",
+            actor=user,
+            outcome="denied",
+            ip=ip,
+            user_agent=request.headers.get("user-agent"),
+            detail={"method": "totp", "step": "enrol", "reason": "bad_password"},
+        )
+        db.commit()
+        raise ApiError(403, "invalid_credentials", "The current password is not correct")
+    existing = mfa_service.user_totp(db, user.id)
+    if existing is not None and existing.enabled:
+        raise ApiError(409, "totp_already_enabled", "An authenticator app is already enabled")
+    secret = mfa_service.totp_secret()
+    encrypted = encrypt_secret(secret, settings)
+    if existing is not None:
+        existing.secret_encrypted = encrypted
+        existing.enabled = False
+        existing.last_used_step = None
+    else:
+        db.add(UserTotp(user_id=user.id, secret_encrypted=encrypted, enabled=False))
+    audit_record(
+        db,
+        "auth.mfa_setup_started",
+        actor=user,
+        ip=ip,
+        user_agent=request.headers.get("user-agent"),
+    )
+    db.commit()
+    uri = mfa_service.totp_uri(secret, user.username)
+    return TotpSetupOut(secret=secret, otpauth_uri=uri, qr_svg=mfa_service.totp_qr_svg(uri))
+
+
+@router.post("/mfa/enrol/totp/enable", response_model=TotpEnableOut)
+async def enrol_totp_enable(
+    payload: MfaVerifyIn,
+    request: Request,
+    response: Response,
+    db: DbSession,
+    settings: SettingsDep,
+) -> TotpEnableOut:
+    """Verify the first code, enable the factor and complete the sign-in with a session."""
+    ip = client_ip(request)
+    limiter, k1, k2 = _rate_limit(
+        _mfa_limiter(settings),
+        ip=ip,
+        extra=payload.challenge_token[:16],
+        request=request,
+        db=db,
+        settings=settings,
+    )
+    row = mfa_service.load_challenge(db, payload.challenge_token, purposes=("login_enrol",))
+    user = db.get(User, row.user_id) if row.user_id is not None else None
+    if user is None or not user.is_active:
+        raise ApiError(401, "mfa_expired", "This sign-in attempt has expired; sign in again")
+    pending = mfa_service.user_totp(db, user.id)
+    if pending is None:
+        raise ApiError(400, "totp_not_setup", "Start authenticator setup first")
+    if pending.enabled:
+        raise ApiError(409, "totp_already_enabled", "An authenticator app is already enabled")
+    ok, step = mfa_service.verify_totp(
+        decrypt_secret(pending.secret_encrypted, settings), payload.code, None
+    )
+    if not ok or step is None:
+        _fail(
+            db,
+            row,
+            user=user,
+            request=request,
+            limiter=limiter,
+            keys=(k1, k2),
+            detail={"method": "totp", "step": "enrol"},
+            message="That code is not valid",
+        )
+    pending.enabled = True
+    pending.last_used_step = step
+    pending.enabled_at = utcnow()
+    db.execute(delete(RecoveryCode).where(RecoveryCode.user_id == user.id))
+    codes = mfa_service.generate_recovery_codes()
+    for code in codes:
+        db.add(RecoveryCode(user_id=user.id, code_hash=mfa_service.hash_recovery_code(code)))
+    audit_record(
+        db,
+        "auth.mfa_totp_enabled",
+        actor=user,
+        ip=ip,
+        user_agent=request.headers.get("user-agent"),
+    )
+    mfa_service.consume_challenge(row)
+    limiter.reset(k1, k2)
+    _complete_login(db, user, request, response, settings, method="totp")
+    return TotpEnableOut(enabled=True, recovery_codes=codes)
 
 
 # ---------------------------------------------------------------- account management

@@ -48,7 +48,20 @@ export interface MfaRequired {
   expires_at: string | null
 }
 
-export type LoginResult = Session | MfaRequired
+/**
+ * 200 body of POST /api/auth/login when the account still has no second factor.
+ *
+ * Panel sign-in requires MFA for every account, so this does not open a session either:
+ * the operator must enrol an authenticator app through the enrol endpoints before the
+ * session cookies are written.
+ */
+export interface MfaEnrolRequired {
+  mfa_enrolment_required: true
+  challenge_token: string
+  expires_at: string | null
+}
+
+export type LoginResult = Session | MfaRequired | MfaEnrolRequired
 
 /** One registered passkey, as the MFA status and registration endpoints return it. */
 export interface WebAuthnCredential {

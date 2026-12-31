@@ -25,6 +25,7 @@ from ..models import PanelSession, User
 from ..schemas import (
     ChangePasswordRequest,
     LoginRequest,
+    MfaEnrolRequiredOut,
     MfaRequiredOut,
     RememberIn,
     SessionOut,
@@ -182,14 +183,14 @@ def _create_session(
     return plaintext, session
 
 
-@router.post("/login", response_model=SessionOut | MfaRequiredOut)
+@router.post("/login", response_model=SessionOut | MfaRequiredOut | MfaEnrolRequiredOut)
 async def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
     db: DbSession,
     settings: SettingsDep,
-) -> SessionOut | MfaRequiredOut:
+) -> SessionOut | MfaRequiredOut | MfaEnrolRequiredOut:
     ip = client_ip(request)
     limiter = _limiter(settings)
     keys = (f"login-ip:{ip}", f"login-user:{ip}:{payload.username.lower()}")
@@ -249,9 +250,9 @@ async def login(
         raise ApiError(401, "invalid_credentials", "Wrong username or password")
 
     limiter.reset(*keys)
-    # Password is correct. An account with a second factor does NOT get a session yet: the
-    # login only completes once a verify endpoint accepts TOTP, a recovery code or a passkey.
-    # No session cookie is written here, so a stolen password alone cannot call the API.
+    # Password is correct. Every sign-in must include a second factor: an account with one
+    # gets a login challenge, and an account without one is sent to enrolment. No session
+    # cookie is written here, so a stolen password alone cannot call the API.
     methods = mfa_service.mfa_methods(db, user.id)
     if methods:
         token, challenge = mfa_service.create_challenge(
@@ -271,16 +272,20 @@ async def login(
             methods=methods,
             expires_at=iso(challenge.expires_at),
         )
-    plaintext, session = _create_session(db, user, request, settings)
-    user.last_login_at = utcnow()
-    audit_record(db, "auth.login", actor=user, ip=ip, user_agent=request.headers.get("user-agent"))
+    token, challenge = mfa_service.create_challenge(
+        db, user_id=user.id, username=user.username, purpose="login_enrol", method="totp"
+    )
+    audit_record(
+        db,
+        "auth.mfa_enrolment_required",
+        actor=user,
+        ip=ip,
+        user_agent=request.headers.get("user-agent"),
+    )
     db.commit()
-    _set_cookie(response, plaintext, settings, request)
-    _set_csrf_cookie(response, session.csrf_token, settings, request)
-    return SessionOut(
-        user=UserOut.model_validate(user),
-        expires_at=iso(session.expires_at),
-        remember_ttl_minutes=int(settings.remember_session_ttl_minutes),
+    return MfaEnrolRequiredOut(
+        challenge_token=token,
+        expires_at=iso(challenge.expires_at),
     )
 
 

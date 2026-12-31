@@ -232,4 +232,8 @@ def test_a_legacy_short_hash_still_logs_in(client, make_user):
     """The policy applies to new passwords; it is never run on the login path."""
     make_user("legacy-user", role="viewer", password="short")
     r = client.post("/api/auth/login", json={"username": "legacy-user", "password": "short"})
+    # The policy is not run on the login path: the password is accepted and the response asks
+    # for a second factor (enrolment) rather than refusing the short password.
     assert r.status_code == 200, r.text
+    assert r.json()["mfa_enrolment_required"] is True
+    assert "csrf_token" not in r.json()

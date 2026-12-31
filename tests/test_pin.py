@@ -22,6 +22,7 @@ from app.services import mfa as mfa_service
 from tests.conftest import (
     ADMIN_PASSWORD,
     PROVISIONED_TOTP_SECRET,
+    mint_session,
     provision_pin_mfa,
 )
 
@@ -33,11 +34,11 @@ def _csrf_header() -> str:
 
 
 def _login(client, username: str, password: str = USER_PASSWORD) -> str:
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
-    assert r.status_code == 200, r.text
-    token = r.cookies.get(get_settings().csrf_cookie_name) or r.json().get("csrf_token")
+    # The PIN suite needs accounts that stay MFA-less, so mint the panel session directly
+    # instead of signing in (sign-in would now demand a second factor).
+    mint_session(client, username)
+    token = client.headers[_csrf_header()]
     assert token, "login returned no CSRF token"
-    client.headers[_csrf_header()] = token
     return token
 
 

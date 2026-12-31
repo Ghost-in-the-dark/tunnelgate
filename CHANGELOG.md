@@ -8,6 +8,36 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.11.5] - 2026-12-31
+
+### Changed
+
+- **A second factor is now mandatory for every panel sign-in.** A password alone never yields
+  a session: `POST /api/auth/login` answers with an MFA challenge for an account that has a
+  factor, and with a new enrolment challenge (`mfa_enrolment_required`, no cookies) for an
+  account that has none. The challenge token is single-use, lives 5 minutes, is burned after
+  5 failures and is bound to its purpose: an enrolment challenge is only accepted by the
+  enrolment routes, a login challenge only by the verify routes.
+- **Enrolment during sign-in.** `POST /api/auth/mfa/enrol/totp/setup` (the challenge token
+  plus the account password re-checked) returns the TOTP secret and QR code, and
+  `POST /api/auth/mfa/enrol/totp/enable` (the first code) enables the factor, issues ten
+  recovery codes once and completes the sign-in by writing the session cookies. No session
+  exists until that last step. The SPA login card walks an account through the same three
+  steps: password, "Two-factor authentication is required", then the QR/secret/code form
+  and the one-time recovery-code modal.
+- **Session cookies are written only after a second factor is verified** - for TOTP,
+  recovery codes, passkeys and the enrolment routes alike. The audit log records
+  `auth.mfa_enrolment_required` when a password-only account is sent to enrolment.
+
+### Upgrade notes
+
+- Panel-only release: no database changes, no agent changes (`CLIENT_VERSION` stays 1.4),
+  no new settings. Rebuild the SPA on upgrade as usual.
+- Existing sessions keep working until they expire; the rule applies to every new sign-in.
+- An account that signs in without a factor is now taken to TOTP enrolment instead of
+  reaching the panel. Operators who set up an authenticator app from Settings keep the
+  normal "enter your code" step.
+
 ## [1.11.4] - 2026-12-31
 
 ### Fixed

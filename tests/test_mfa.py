@@ -154,19 +154,30 @@ def _next_code(secret: str) -> str:
 
 
 def _enable_totp(client) -> tuple[str, list[str]]:
-    r = client.post("/api/auth/mfa/totp/setup", json={"password": ADMIN_PASSWORD})
+    """Complete the mandatory enrolment at sign-in and return the secret and recovery codes."""
+    r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("mfa_enrolment_required") is True, body
+    token = body["challenge_token"]
+    r = client.post(
+        "/api/auth/mfa/enrol/totp/setup",
+        json={"challenge_token": token, "password": ADMIN_PASSWORD},
+    )
     assert r.status_code == 200, r.text
     secret = r.json()["secret"]
     code = mfa_service.totp_code(secret)
-    r = client.post("/api/auth/mfa/totp/enable", json={"code": code})
+    r = client.post(
+        "/api/auth/mfa/enrol/totp/enable",
+        json={"challenge_token": token, "code": code},
+    )
     assert r.status_code == 200, r.text
+    _refresh_csrf(client)
     return secret, r.json()["recovery_codes"]
 
 
 def test_totp_enrolment_and_sign_in(admin_client):
     _logout(admin_client)
-    r = _login_and_refresh(admin_client)
-    assert r.status_code == 200
     secret, codes = _enable_totp(admin_client)
     assert len(codes) == 10
     status = admin_client.get("/api/auth/mfa").json()
@@ -192,6 +203,54 @@ def test_totp_enrolment_and_sign_in(admin_client):
     assert r.json()["user"]["username"] == "admin"
     me = admin_client.get("/api/auth/me")
     assert me.status_code == 200
+
+
+def test_enrolment_requires_the_password_and_a_valid_code(client):
+    r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+    assert r.status_code == 200, r.text
+    token = r.json()["challenge_token"]
+
+    r = client.post(
+        "/api/auth/mfa/enrol/totp/setup",
+        json={"challenge_token": token, "password": "not-the-password"},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "invalid_credentials"
+
+    r = client.post(
+        "/api/auth/mfa/enrol/totp/setup",
+        json={"challenge_token": token, "password": ADMIN_PASSWORD},
+    )
+    assert r.status_code == 200, r.text
+    secret = r.json()["secret"]
+
+    code = mfa_service.totp_code(secret)
+    wrong = "000000" if code != "000000" else "111111"
+    r = client.post(
+        "/api/auth/mfa/enrol/totp/enable", json={"challenge_token": token, "code": wrong}
+    )
+    assert r.status_code == 401
+    assert r.json()["error"]["code"] == "mfa_failed"
+    # A failed first code must not enable the factor or open a session.
+    assert "tg_session" not in client.cookies
+    assert client.get("/api/auth/me").status_code == 401
+
+    r = client.post("/api/auth/mfa/enrol/totp/enable", json={"challenge_token": token, "code": code})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["enabled"] is True
+    assert len(body["recovery_codes"]) == 10
+    assert "tg_session" in client.cookies
+    assert client.get("/api/auth/me").status_code == 200
+
+
+def test_an_enrolment_challenge_is_not_a_login_challenge(client):
+    r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+    token = r.json()["challenge_token"]
+    r = client.post("/api/auth/mfa/verify/totp", json={"challenge_token": token, "code": "123456"})
+    assert r.status_code == 401
+    assert r.json()["error"]["code"] == "mfa_expired"
+    assert "tg_session" not in client.cookies
 
 
 def test_totp_rejects_wrong_and_replayed_code(admin_client):

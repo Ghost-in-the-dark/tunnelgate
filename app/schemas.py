@@ -124,6 +124,24 @@ class MfaRequiredOut(BaseModel):
     expires_at: str | None = None
 
 
+class MfaEnrolRequiredOut(BaseModel):
+    """Returned instead of a Session when the account has no second factor yet.
+
+    Every sign-in must include a second factor. An account without one is sent to the
+    enrolment routes (/mfa/enrol/totp/setup, /mfa/enrol/totp/enable) with this challenge
+    token; no session cookie is set until enrolment completes.
+    """
+
+    mfa_enrolment_required: bool = True
+    challenge_token: str
+    expires_at: str | None = None
+
+
+class MfaEnrolSetupIn(BaseModel):
+    challenge_token: str = Field(min_length=1, max_length=512)
+    password: str = Field(min_length=1, max_length=256)
+
+
 class MfaVerifyIn(BaseModel):
     challenge_token: str = Field(min_length=1, max_length=512)
     code: str = Field(min_length=1, max_length=64)

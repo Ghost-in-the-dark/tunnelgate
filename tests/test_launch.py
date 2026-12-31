@@ -27,7 +27,7 @@ from app.services.launch import (
     ticket_from_uri,
     verify_router_cookie,
 )
-from tests.conftest import provision_pin_mfa_for_username
+from tests.conftest import login_and_enrol, provision_pin_mfa_for_username
 
 
 def _user(username: str = "launch-user", role: str = "operator") -> int:
@@ -39,14 +39,14 @@ def _user(username: str = "launch-user", role: str = "operator") -> int:
 
 
 def _login(client, username: str = "launch-user", password: str = "user-t3st-pass") -> str:
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    r = login_and_enrol(client, username, password)
     assert r.status_code == 200, r.text
     # The token is no longer in the body; login writes it to the csrf cookie and mutating
     # routes need it back in the header as well (double submit).
     from app.config import get_settings
 
-    token = r.cookies[get_settings().csrf_cookie_name]
-    client.headers[get_settings().csrf_header] = token
+    token = client.headers[get_settings().csrf_header]
+    assert token, "login returned no CSRF token in the cookie or the body"
     # Provisioned after login: /__tg/launch now requires MFA enrolled and a verified PIN.
     provision_pin_mfa_for_username(username)
     return token

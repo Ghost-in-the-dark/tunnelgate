@@ -784,8 +784,7 @@ def test_terminate_an_open_row_without_a_live_handle_is_409(client, settings):
 def test_terminate_requires_admin(client, settings, make_user, fake_connection):
     """An operator may open shells but may not kill other people's."""
     make_user("op1", role="operator")
-    login = client.post("/api/auth/login", json={"username": "op1", "password": "user-t3st-pass"})
-    client.headers[settings.csrf_header] = login.cookies[settings.csrf_cookie_name]
+    _login(client, settings, "op1")
     item = _make_router(settings)
     with session_scope() as s:
         row = ConsoleSession(

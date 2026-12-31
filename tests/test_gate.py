@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.db import session_scope
 from app.models import AuditLog, RouterGrant, RouterLuciSession, User
 from app.security import hash_password
-from tests.conftest import provision_pin_mfa, provision_pin_mfa_for_username
+from tests.conftest import login_and_enrol, provision_pin_mfa, provision_pin_mfa_for_username
 
 
 @pytest.fixture(autouse=True)
@@ -39,11 +39,10 @@ def _login(client, username: str, password: str) -> str:
     browser would hold is exactly r.cookies[csrf_cookie_name]. The body field is still read as
     a fallback so this suite does not depend on which of the two shapes is deployed.
     """
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    r = login_and_enrol(client, username, password)
     assert r.status_code == 200, r.text
-    token = r.cookies.get(get_settings().csrf_cookie_name) or r.json().get("csrf_token")
+    token = client.headers[get_settings().csrf_header]
     assert token, "login returned no CSRF token in the cookie or the body"
-    client.headers[get_settings().csrf_header] = token
     # The PIN/MFA gate is provisioned after the password login so the login itself stays a
     # plain password login (the MFA challenge is enrolled by the MFA suite on purpose).
     provision_pin_mfa_for_username(username)

@@ -774,13 +774,14 @@ assumption).
 1. **A panel RCE can decrypt console keys** - they must be unsealed to be used. Tunnel keys are
    not affected (never stored).
 2. **scrypt parameters** are tuned for a login form, not for offline resistance (§6).
-3. **MFA is mandatory only for protected opens, not for the panel itself.** Accounts can enrol
-   TOTP, passkeys and recovery codes (§6); a password login for an account with a factor enrolled
-   returns a challenge instead of a session, and passkey-only sign-in is available without a
-   password. A password-only account can still sign in to the panel and read the router list; it
-   cannot open a console or LuCI until it enrols a factor and sets a PIN (§6). There is no admin
-   switch to require MFA for a role or for plain panel sign-in. WebAuthn depends on the browser
-   (secure context required) and on `TUNNELGATE_PUBLIC_URL` naming the public origin.
+3. **MFA is mandatory for panel sign-in as well as for protected opens.** Every account must
+   verify a second factor before it gets a panel session: an account with TOTP, passkeys or
+   recovery codes (§6) is answered with a challenge, and an account with none is walked through
+   TOTP enrolment inside the login flow (no session is written until a code is verified).
+   Passkey-only sign-in is available without a password. There is no admin switch to require
+   MFA for a role or to re-open password-only sign-in. Opening a console or LuCI additionally
+   requires a per-user PIN (§6). WebAuthn depends on the browser (secure context required) and
+   on `TUNNELGATE_PUBLIC_URL` naming the public origin.
 4. **Per-router ACL is grant-based, not group-based.** `admin` and `operator` reach every
    router; a `viewer` reaches only the routers an admin has granted them (`router_grants`,
    `GET/PUT /api/v1/users/{user_id}/routers`). Groups remain labels, not authorisation

@@ -93,20 +93,11 @@ grant on top would be theatre. `viewer` is the role grants exist for - see
 {"username": "admin", "password": "..."}
 ```
 
-→ `200`
+Password alone is never a login: every panel account must use a second factor. What `200` returns
+depends on whether the account already has one.
 
-```json
-{
-  "user": {"id": 1, "username": "admin", "display_name": "Administrator",
-           "role": "admin", "is_active": true, "created_at": "...", "last_login_at": "..."},
-  "expires_at": "2026-11-18T09:42:34Z",
-  "remember_ttl_minutes": 14400
-}
-```
-
-When the account has a second factor enrolled (an authenticator app, a passkey, or both), the
-password alone is **not** a login: the response is instead a challenge and no session cookie is
-set. The second step completes the sign-in:
+**Account with a second factor enrolled** (an authenticator app, a passkey, or both) - a
+challenge, no cookies:
 
 ```json
 {
@@ -117,9 +108,37 @@ set. The second step completes the sign-in:
 }
 ```
 
-`methods` lists what the account can use; `challenge_token` is single-use, lives 5 minutes and is
-burned after 5 failed attempts. The challenge is bound to the password step, so it cannot be used
-for a passwordless sign-in.
+**Account with no second factor** - an enrolment challenge, no cookies:
+
+```json
+{
+  "mfa_enrolment_required": true,
+  "challenge_token": "<opaque>",
+  "expires_at": "2026-12-15T17:05:00Z"
+}
+```
+
+The operator then sets up an authenticator app through
+`POST /api/auth/mfa/enrol/totp/setup` and `POST /api/auth/mfa/enrol/totp/enable` (see
+[Multi-factor authentication](#multi-factor-authentication)); enabling it writes the session
+cookies and completes the sign-in.
+
+The second step of a normal MFA challenge (`mfa_required`) completes the sign-in the same way;
+`methods` lists what the account can use. `challenge_token` is single-use, lives 5 minutes and is
+burned after 5 failed attempts. It is bound to the password step, so it cannot be used for a
+passwordless sign-in, and an enrolment challenge is only accepted by the enrolment routes.
+
+A session (`SessionOut`) is returned, and **two** cookies are set, only after a second factor
+has been verified:
+
+```json
+{
+  "user": {"id": 1, "username": "admin", "display_name": "Administrator",
+           "role": "admin", "is_active": true, "created_at": "...", "last_login_at": "..."},
+  "expires_at": "2026-11-18T09:42:34Z",
+  "remember_ttl_minutes": 14400
+}
+```
 
 Sets **two** cookies:
 
@@ -187,9 +206,22 @@ Rehashes and revokes **every other** session of that user. → `204`.
 
 ### Multi-factor authentication
 
-Accounts can enrol an authenticator app (TOTP), one or more passkeys (WebAuthn), or both.
-Enrolment is optional and per account. When any factor is enrolled, `POST /api/auth/login`
-answers with an MFA challenge (documented above) instead of a session.
+Accounts use an authenticator app (TOTP), one or more passkeys (WebAuthn), or both. A second
+factor is **required for every account**: `POST /api/auth/login` answers with an MFA challenge
+(when a factor is enrolled) or an enrolment challenge (when none is), never with a session.
+
+**Enrolment during sign-in** (both take the `challenge_token` from the enrolment challenge; no
+session exists yet, so no CSRF header):
+
+| Route | Body | Result |
+|---|---|---|
+| `POST /api/auth/mfa/enrol/totp/setup` | `{challenge_token, password}` | `200` `TotpSetupOut` `{secret, otpauth_uri, qr_svg}` |
+| `POST /api/auth/mfa/enrol/totp/enable` | `{challenge_token, code}` | `200` `TotpEnableOut` `{enabled, recovery_codes}` + session cookies |
+
+`setup` re-checks the account password (`403 invalid_credentials`) and stores a pending TOTP
+secret; `enable` verifies the first code, enables the factor, issues ten recovery codes once, and
+completes the sign-in (same cookies as a normal login). Errors: `401 mfa_expired`, `401
+mfa_failed`, `400 totp_not_setup`, `409 totp_already_enabled`, `429 rate_limited`.
 
 **Second step for a password sign-in** (all set the session cookies on success):
 
@@ -817,7 +849,7 @@ not implemented; see [SECURITY.md §8](SECURITY.md#8-audit).
             "ip": "198.51.100.7", "detail": null}], "total": 41}
 ```
 
-Actions: `auth.login`, `auth.login_failed`, `auth.logout`, `auth.password`, `auth.remember`, `router.create`,
+Actions: `auth.login`, `auth.login_failed`, `auth.mfa_enrolment_required`, `auth.logout`, `auth.password`, `auth.remember`, `router.create`,
 `router.update`, `router.delete`, `router.rotate`, `router.script`, `router.exchange`,
 `luci.open`, `console.start`, `console.open`, `console.close`, `console.terminate`,
 `console.host_key.cleared`, `user.create`, `user.update`, `user.delete`,
@@ -1101,7 +1133,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.11.4",
+"version": "1.11.5",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},
@@ -1141,7 +1173,7 @@ and is not scoped.
 ### `GET /api/v1/update`
 
 ```json
-{"current_version": "1.11.4", "latest_version": "1.12.0", "available": true,
+{"current_version": "1.11.5", "latest_version": "1.12.0", "available": true,
  "release_url": "https://github.com/Ghost-in-the-dark/tunnelgate/releases/tag/v1.12.0",
  "published_at": "2026-12-30T00:00:00Z", "checked_at": "2026-12-30T04:00:00Z",
  "error": null, "enabled": true}

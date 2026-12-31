@@ -9,6 +9,7 @@ from app.config import utcnow
 from app.db import session_scope
 from app.models import AuditLog, User
 from app.security import hash_password
+from tests.conftest import login_and_enrol
 
 
 def _insert(action: str, *, ts=None, username="admin", ip="203.0.113.9", detail=None) -> None:
@@ -27,11 +28,12 @@ def _insert(action: str, *, ts=None, username="admin", ip="203.0.113.9", detail=
 
 
 def _login(client, username: str, password: str) -> None:
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    r = login_and_enrol(client, username, password)
     assert r.status_code == 200, r.text
+    # login_and_enrol already synced the CSRF header from the cookie; keep it explicit.
     from app.config import get_settings
 
-    client.headers[get_settings().csrf_header] = r.cookies[get_settings().csrf_cookie_name]
+    client.headers[get_settings().csrf_header] = client.cookies[get_settings().csrf_cookie_name]
 
 
 def _viewer(username="failed-viewer") -> None:

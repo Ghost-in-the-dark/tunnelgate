@@ -335,6 +335,14 @@ const config = {
 const sessions = new Map()
 const pendingTickets = new Map()
 const loginAttempts = new Map()
+// Mandatory MFA: every panel account needs a second factor. Fixtures 1 and 2 (admin, operator)
+// already have one, viewer (3) does not, so the login page's enrolment flow can be demoed.
+// Any 6-digit code is accepted; the TOTP secret is a fixed placeholder.
+const mfaFactors = new Map([
+  [1, 'JBSWY3DPEHPK3PXP'],
+  [2, 'JBSWY3DPEHPK3PXP'],
+])
+const mfaChallenges = new Map() // challenge_token -> { user, purpose, expires }
 
 /* ---------------------------------------------------------------- helpers */
 function json(res, status, body, headers) {
@@ -383,6 +391,30 @@ function cookie(req, name) {
     if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim()
   }
   return null
+}
+
+/** Mint a session and write the two cookies the real login sets (only after a second factor). */
+function mintSession(res, user) {
+  const sid = randomUUID()
+  const csrf = randomUUID()
+  user.last_login_at = now()
+  sessions.set(sid, { user: user, csrf: csrf })
+  return { sid: sid, csrf: csrf }
+}
+
+function sessionCookies(sid, csrf) {
+  return [
+    'tg_session=' + sid + '; Path=/; HttpOnly; SameSite=Lax',
+    'tg_csrf=' + csrf + '; Path=/; SameSite=Lax',
+  ]
+}
+
+function sessionBody(user) {
+  return {
+    user: user,
+    expires_at: new Date(Date.now() + 86400000).toISOString(),
+    remember_ttl_minutes: 14400,
+  }
 }
 
 function currentSession(req) {
@@ -503,27 +535,97 @@ async function handleApi(req, res, url) {
       return
     }
     loginAttempts.delete(attemptKey)
-    const sid = randomUUID()
-    const csrf = randomUUID()
-    user.last_login_at = now()
-    sessions.set(sid, { user: user, csrf: csrf })
+    // Password alone is never a login. Accounts with a factor get an MFA challenge, accounts
+    // without one get an enrolment challenge; neither sets a cookie. The second step
+    // (verify or enrol/enable) writes the session.
+    const expires = Date.now() + 5 * 60_000
+    if (mfaFactors.has(user.id)) {
+      const challenge = randomUUID()
+      mfaChallenges.set(challenge, { user: user, purpose: 'login', expires: expires })
+      json(res, 200, {
+        mfa_required: true,
+        challenge_token: challenge,
+        methods: ['totp'],
+        expires_at: new Date(expires).toISOString(),
+      })
+      return
+    }
+    const enrol = randomUUID()
+    mfaChallenges.set(enrol, { user: user, purpose: 'login_enrol', expires: expires })
+    json(res, 200, {
+      mfa_enrolment_required: true,
+      challenge_token: enrol,
+      expires_at: new Date(expires).toISOString(),
+    })
+    return
+  }
+
+  if (path === '/api/auth/mfa/verify/totp' && method === 'POST') {
+    const body = await readBody(req)
+    const pending = mfaChallenges.get(body.challenge_token)
+    if (!pending || pending.purpose !== 'login' || pending.expires < Date.now()) {
+      fail(res, 401, 'mfa_expired', 'This sign-in attempt has expired; sign in again')
+      return
+    }
+    if (!/^\d{6}$/.test(String(body.code || ''))) {
+      fail(res, 401, 'mfa_failed', 'That code is not valid')
+      return
+    }
+    mfaChallenges.delete(body.challenge_token)
+    const minted = mintSession(res, pending.user)
+    json(res, 200, sessionBody(pending.user), { 'set-cookie': sessionCookies(minted.sid, minted.csrf) })
+    return
+  }
+
+  if (path === '/api/auth/mfa/enrol/totp/setup' && method === 'POST') {
+    const body = await readBody(req)
+    const pending = mfaChallenges.get(body.challenge_token)
+    if (!pending || pending.purpose !== 'login_enrol' || pending.expires < Date.now()) {
+      fail(res, 401, 'mfa_expired', 'This sign-in attempt has expired; sign in again')
+      return
+    }
+    if (body.password !== 'admin' && body.password !== pending.user.username) {
+      fail(res, 403, 'invalid_credentials', 'The current password is not correct')
+      return
+    }
+    const secret = 'JBSWY3DPEHPK3PXP'
+    json(res, 200, {
+      secret: secret,
+      otpauth_uri: 'otpauth://totp/TunnelGate:' + pending.user.username + '?secret=' + secret + '&issuer=TunnelGate',
+      qr_svg:
+        'data:image/svg+xml;utf8,' +
+        encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 168"><rect width="168" height="168" fill="#fff"/><rect x="24" y="24" width="48" height="48" fill="#0f1418"/><rect x="96" y="96" width="48" height="48" fill="#0f1418"/><rect x="96" y="24" width="24" height="24" fill="#0f1418"/><rect x="48" y="96" width="24" height="24" fill="#0f1418"/></svg>',
+        ),
+    })
+    return
+  }
+
+  if (path === '/api/auth/mfa/enrol/totp/enable' && method === 'POST') {
+    const body = await readBody(req)
+    const pending = mfaChallenges.get(body.challenge_token)
+    if (!pending || pending.purpose !== 'login_enrol' || pending.expires < Date.now()) {
+      fail(res, 401, 'mfa_expired', 'This sign-in attempt has expired; sign in again')
+      return
+    }
+    if (!/^\d{6}$/.test(String(body.code || ''))) {
+      fail(res, 401, 'mfa_failed', 'That code is not valid')
+      return
+    }
+    mfaChallenges.delete(body.challenge_token)
+    mfaFactors.set(pending.user.id, 'JBSWY3DPEHPK3PXP')
+    const minted = mintSession(res, pending.user)
     json(
       res,
       200,
       {
-        user: user,
-        expires_at: new Date(Date.now() + 86400000).toISOString(),
-        remember_ttl_minutes: 14400,
-      },
-      {
-        // Two cookies, as the real app/api/auth.py writes them: the session is HttpOnly, and
-        // the CSRF token is readable by script because src/lib/api.ts echoes it back in the
-        // X-CSRF-Token header on every mutating request.
-        'set-cookie': [
-          'tg_session=' + sid + '; Path=/; HttpOnly; SameSite=Lax',
-          'tg_csrf=' + csrf + '; Path=/; SameSite=Lax',
+        enabled: true,
+        recovery_codes: [
+          'abcd-efgh', 'ijkl-mnop', 'qrst-uvwx', 'yz12-3456', '7890-abcd',
+          'efgh-ijkl', 'mnop-qrst', 'uvwx-yz12', '3456-7890', 'abcd-ijkl',
         ],
       },
+      { 'set-cookie': sessionCookies(minted.sid, minted.csrf) },
     )
     return
   }

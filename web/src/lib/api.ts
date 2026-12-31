@@ -316,6 +316,23 @@ export const api = {
       allow401: true,
     }),
 
+  // Mandatory-MFA enrolment during sign-in: these run before a session exists, so a 401
+  // is an expired challenge (or a wrong code), not an expired session. The enable answer
+  // carries the recovery codes once; the session itself is minted alongside it.
+  enrolTotpSetup: (challengeToken: string, password: string) =>
+    request<TotpSetup>('/api/auth/mfa/enrol/totp/setup', {
+      method: 'POST',
+      body: { challenge_token: challengeToken, password },
+      allow401: true,
+    }),
+
+  enrolTotpEnable: (challengeToken: string, code: string) =>
+    request<TotpEnableResult>('/api/auth/mfa/enrol/totp/enable', {
+      method: 'POST',
+      body: { challenge_token: challengeToken, code },
+      allow401: true,
+    }),
+
   totpSetup: (password: string) =>
     request<TotpSetup>('/api/auth/mfa/totp/setup', { method: 'POST', body: { password } }),
 

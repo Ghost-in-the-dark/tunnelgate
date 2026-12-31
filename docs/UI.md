@@ -92,6 +92,15 @@ authenticator code, switch to a recovery code, or use a registered passkey; the 
 buttons come from the server's `methods` list. A `429` countdown and an `mfa_expired`
 message (offer step 1 again) are handled on both steps.
 
+**Enrolment during sign-in** - every account needs a second factor, so an account with none
+never gets past step 1. The card swaps to a "Two-factor authentication is required" step:
+the current password is asked again (it creates the authenticator secret), then a
+"Set up two-factor authentication" step shows the QR code, the manual secret with a Copy
+button and the 6-digit code field. Enabling the factor writes the session, shows the ten
+recovery codes once in a modal ("Save your recovery codes", with "Copy all" and
+"I have saved them"), and only then hands over to the usual "Keep this device signed in?"
+prompt. "Use a different account" returns to step 1 on both sub-steps.
+
 **Passkey-only sign-in** - a "Sign in with a passkey" tab asks for the username, then
 runs the WebAuthn prompt without a password. Browsers without WebAuthn or without a
 secure context see an inline explanation (HTTPS or localhost is required) instead of a
@@ -379,4 +388,6 @@ WebSocket console that echoes keystrokes. Two deliberate rough edges are
 reproduced so the UI's handling of them can be seen: `GET /{id}/script` answers
 404 (command not kept) and a fourth bad password answers 429 (rate limited).
 
-Run it with `npm run mock` after `npm run build`; sign in as `admin` / `admin`.
+Run it with `npm run mock` after `npm run build`; sign in as `admin` / `admin` (second
+factor: any 6-digit code). The mock follows the mandatory-MFA sign-in contract: `admin` and
+`operator` get the code step, `viewer` has no factor and walks through enrolment.

@@ -163,7 +163,7 @@ delivered by heartbeat and revocable by rotation.
 |---|---|
 | **Roles with per-router grants** | `admin` and `operator` reach every router; a `viewer` reaches only the routers granted to them - enforced identically at the proxy gate, the API, the launch hand-off, the console and the counters. |
 | **CSRF that does not travel in a body** | The token is a cookie plus a header, both compared in constant time against the session row, so no API response hands it to a same-origin reader. |
-| **MFA that includes passwordless sign-in** | Accounts can enrol an authenticator app (TOTP), passkeys (WebAuthn) or both under Settings → Account. With a factor enrolled, the password step returns a challenge instead of a session; recovery codes cover a lost device. The login page also offers sign-in with only a username and a passkey. |
+| **MFA that is required to sign in** | Every account uses an authenticator app (TOTP), passkeys (WebAuthn) or both, enrolled under Settings → Account or in the login flow itself. Password alone never opens a session: it returns a challenge, and an account with no factor is walked through TOTP enrolment (first code verified) before the session is written; recovery codes cover a lost device. The login page also offers sign-in with only a username and a passkey. |
 | **PIN step-up for console and LuCI** | Opening a console or a router's LuCI requires MFA plus a per-user 6-digit PIN (set in Settings → Account, re-asked after `TUNNELGATE_PIN_REUSE_SECONDS`, 60 s by default). The enforcement is shared by the gate, the launch hand-off and `console/start`; browsers are sent to `/pin` to set or enter it. |
 | **Login throttling, refused-sign-in summary and a real audit trail** | Append-only, covering every access and mutation, with the actor, the address and the outcome. The Audit page's Failed sign-ins card groups refused password, MFA and PIN attempts by source IP, username and reason over 1 hour, 24 hours or 7 days. |
 | **Release check, in the panel** | The panel asks the GitHub releases API once every six hours whether a newer TunnelGate exists and shows a dismissible notice in the shell plus an Updates card in Settings -> Panel with the release link. `TUNNELGATE_CHECK_FOR_UPDATES=0` turns the outbound lookup off for air-gapped panels; it never installs anything by itself. |
@@ -268,7 +268,7 @@ Then **Open LuCI** or **Console** from the router list.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.11.4
+  | sudo sh -s -- --ref v1.11.5
 ```
 
 Omit `--ref` for the latest release; `--check-only` prints installed versus available and changes
@@ -345,12 +345,13 @@ These are decisions, not gaps - each one is written down with its reasoning.
 1. **A panel RCE can decrypt console keys** (they must be unsealed per handshake). Tunnel keys are
    never stored. Mitigate by keeping the panel minimal and ringing it with a network policy.
 2. **scrypt parameters** (`n=2^14`) are tuned for login latency, not for offline resistance.
-3. **MFA is mandatory only for protected opens, not for panel sign-in.** TOTP, passkeys and
-   recovery codes can be enrolled in Settings, and passkey-only sign-in is available from the login
-   page. An account with nothing enrolled still signs in with a password alone, and there is no
-   admin switch to require MFA for a role, but opening a console or a router's LuCI now requires
-   MFA plus a per-user 6-digit PIN (set in Settings → Account, re-asked after the configured reuse window, 60 s by default).
-   WebAuthn needs a secure context (HTTPS or localhost).
+3. **MFA is mandatory for panel sign-in and for protected opens.** TOTP, passkeys and recovery
+   codes can be enrolled in Settings, and passkey-only sign-in is available from the login page.
+   An account with nothing enrolled cannot get a session: the login flow hands it a TOTP
+   enrolment challenge and only verifies its first code before signing it in. Opening a console
+   or a router's LuCI additionally requires a per-user 6-digit PIN (set in Settings → Account,
+   re-asked after the configured reuse window, 60 s by default). WebAuthn needs a secure context
+   (HTTPS or localhost).
 4. **Per-router access is grant-based, not group-based.** `admin` and `operator` reach every router;
    a `viewer` reaches only the routers an admin grants them
    (`GET/PUT /api/v1/users/{id}/routers`). Groups stay labels. There is no cross-tenant mode: every

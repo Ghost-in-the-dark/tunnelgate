@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.models import AuditLog, PanelSession, User
 from app.security import hash_password, hash_token
+from tests.conftest import login_and_enrol
 
 ADMIN_PASSWORD = "admin-t3st-pass"
 
@@ -15,18 +16,33 @@ def _login(client, username="admin", password=ADMIN_PASSWORD):
 def test_login_returns_session_and_sets_cookie(client, settings):
     r = _login(client)
     assert r.status_code == 200, r.text
-    body = r.json()
+    first = r.json()
+    # Mandatory MFA: the password step alone answers with an enrolment challenge and must not
+    # hand out a session cookie yet.
+    assert first["mfa_enrolment_required"] is True
+    assert settings.cookie_name not in r.cookies
+    assert settings.cookie_name not in client.cookies
+
+    # Completing the enrolment completes the sign-in and sets both cookies.
+    enrolled = login_and_enrol(client, "admin", ADMIN_PASSWORD)
+    assert enrolled.status_code == 200, enrolled.text
+    assert enrolled.json()["enabled"] is True
+
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200, me.text
+    body = me.json()
     assert body["user"]["username"] == "admin"
     assert body["user"]["role"] == "admin"
     assert body["expires_at"].endswith("Z")
+    assert set(body) == {"user", "expires_at", "remember_ttl_minutes"}
     # The CSRF token is NOT in the body any more, and that is the point of the change: a
     # same-origin script could fetch this response (in the merged path layout a router page is
     # same-origin with the panel) and read any token the body carried. It lives in a cookie.
     assert "csrf_token" not in body
-    assert r.cookies[settings.csrf_cookie_name] not in r.text
+    assert client.cookies[settings.csrf_cookie_name] not in me.text
     # The session token never appears in the JSON body; only the cookie carries it.
-    assert settings.cookie_name in r.cookies
-    assert r.cookies[settings.cookie_name] not in r.text
+    assert settings.cookie_name in client.cookies
+    assert client.cookies[settings.cookie_name] not in me.text
 
 
 def _set_cookie_headers(response) -> list[str]:
@@ -57,7 +73,8 @@ def _cookie_attrs(response, name: str) -> dict[str, str]:
 
 def test_login_cookie_is_not_secure_over_plain_http(client):
     """The dev/loopback layout stays usable: no Secure flag without TLS."""
-    r = _login(client)
+    r = login_and_enrol(client, "admin", ADMIN_PASSWORD)
+    assert r.status_code == 200, r.text
     assert "secure" not in _cookie_attrs(r, "tg_session")
     # The CSRF cookie has to follow the session cookie here too, or the browser would send the
     # session over plain http while withholding the token that makes it usable.
@@ -65,15 +82,37 @@ def test_login_cookie_is_not_secure_over_plain_http(client):
 
 
 def _login_from(app, peer: str, headers: dict[str, str] | None = None):
-    """Log in with a chosen socket peer, so the trust list can be exercised for real."""
+    """Log in with a chosen socket peer, so the trust list can be exercised for real.
+
+    Completion of mandatory MFA enrolment happens on the same client with the same headers, so
+    the cookie secure attributes are computed from a request with that peer and any
+    X-Forwarded-Proto header; the returned response is the final enable response.
+    """
     from starlette.testclient import TestClient
 
+    from app.services.mfa import totp_code
+
+    hdrs = headers or {}
     with TestClient(app, client=(peer, 44000)) as c:
-        return c.post(
+        r = c.post(
             "/api/auth/login",
             json={"username": "admin", "password": ADMIN_PASSWORD},
-            headers=headers or {},
+            headers=hdrs,
         )
+        if r.status_code == 200 and r.json().get("mfa_enrolment_required"):
+            token = r.json()["challenge_token"]
+            setup = c.post(
+                "/api/auth/mfa/enrol/totp/setup",
+                json={"challenge_token": token, "password": ADMIN_PASSWORD},
+                headers=hdrs,
+            )
+            assert setup.status_code == 200, setup.text
+            r = c.post(
+                "/api/auth/mfa/enrol/totp/enable",
+                json={"challenge_token": token, "code": totp_code(setup.json()["secret"])},
+                headers=hdrs,
+            )
+        return r
 
 
 def test_login_cookie_is_secure_when_the_request_came_over_https(app, settings):
@@ -100,8 +139,11 @@ def test_the_https_cookie_rule_only_listens_to_a_trusted_peer(app):
 
 
 def test_login_accepts_display_name_absence(client):
-    r = _login(client)
-    assert r.json()["user"]["display_name"] == "Administrator"
+    r = login_and_enrol(client, "admin", ADMIN_PASSWORD)
+    assert r.status_code == 200, r.text
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200, me.text
+    assert me.json()["user"]["display_name"] == "Administrator"
 
 
 def test_login_wrong_password_and_unknown_user_are_indistinguishable(client):
@@ -153,7 +195,9 @@ def test_successful_login_resets_the_limiter(client, settings):
 
 
 def test_login_writes_audit_rows(client, db):
-    _login(client)
+    # _login alone now stops at the enrolment challenge (auth.mfa_enrolment_required); the
+    # completed sign-in is what writes auth.login, and a wrong password writes login_failed.
+    login_and_enrol(client, "admin", ADMIN_PASSWORD)
     _login(client, password="wrong")
     actions = [row.action for row in db.query(AuditLog).order_by(AuditLog.id).all()]
     assert "auth.login" in actions
@@ -240,6 +284,10 @@ def test_remember_extends_the_session_and_both_cookies(admin_client, settings, d
     from app.config import utcnow
     from app.models import PanelSession
 
+    # admin_client carries a directly minted session that expires next year, so "remember"
+    # would shorten it; sign in for real to get a default-TTL session first.
+    signed_in = login_and_enrol(admin_client, "admin", ADMIN_PASSWORD)
+    assert signed_in.status_code == 200, signed_in.text
     before = admin_client.get("/api/auth/me").json()
     r = admin_client.post("/api/auth/remember", json={"remember": True})
     assert r.status_code == 200, r.text
@@ -328,7 +376,8 @@ def test_the_two_cookies_carry_the_attributes_the_design_requires(client, settin
     and keeps the other leaves a session that can never mutate again, which looks like a bug to
     the operator and is a support ticket, so the lifetimes are pinned together here.
     """
-    r = _login(client)
+    r = login_and_enrol(client, "admin", ADMIN_PASSWORD)
+    assert r.status_code == 200, r.text
     session = _cookie_attrs(r, settings.cookie_name)
     csrf = _cookie_attrs(r, settings.csrf_cookie_name)
 
@@ -345,7 +394,8 @@ def test_the_two_cookies_carry_the_attributes_the_design_requires(client, settin
 
 def test_the_csrf_cookie_carries_the_session_token(client, settings, db):
     """The cookie is the session's token, not a second independent secret."""
-    r = _login(client)
+    r = login_and_enrol(client, "admin", ADMIN_PASSWORD)
+    assert r.status_code == 200, r.text
     token = r.cookies[settings.csrf_cookie_name]
     row = db.query(PanelSession).one()
     assert token == row.csrf_token
@@ -474,10 +524,11 @@ def test_change_password_rejects_weak_and_identical(admin_client):
 
 def test_change_password_works_and_revokes_other_sessions(admin_client, settings, db):
     first_token = admin_client.cookies["tg_session"]
-    # A second live session for the same account, as if from another browser. It overwrites the
-    # client cookie, so pick up its CSRF token too and make THIS the session that acts.
-    other = _login(admin_client)
-    assert other.status_code == 200
+    # A second live session for the same account, as if from another browser. Signing in also
+    # enables TOTP on admin; it overwrites the client cookie, so pick up its CSRF token too and
+    # make THIS the session that acts.
+    other = login_and_enrol(admin_client, "admin", ADMIN_PASSWORD)
+    assert other.status_code == 200, other.text
     other_csrf = other.cookies[settings.csrf_cookie_name]
     admin_client.cookies.set(settings.csrf_cookie_name, other_csrf)
     admin_client.headers[settings.csrf_header] = other_csrf
@@ -497,14 +548,19 @@ def test_change_password_works_and_revokes_other_sessions(admin_client, settings
     finally:
         admin_client.cookies.set(settings.csrf_cookie_name, admin_client.csrf_token)
         admin_client.headers[settings.csrf_header] = admin_client.csrf_token
-    # The old password is dead, the new one works.
+    # The old password is dead, the new one works. Admin now has TOTP enabled, so the new
+    # password returns the mfa challenge (200) with no session until the factor is verified.
     admin_client.cookies.clear()
     assert _login(admin_client, password=ADMIN_PASSWORD).status_code == 401
-    assert _login(admin_client, password="fresh-admin-pass").status_code == 200
+    new_login = _login(admin_client, password="fresh-admin-pass")
+    assert new_login.status_code == 200, new_login.text
+    new_body = new_login.json()
+    assert new_body.get("mfa_required") or new_body.get("mfa_enrolment_required")
 
 
 def test_session_token_is_stored_hashed(client, db):
-    r = _login(client)
+    r = login_and_enrol(client, "admin", ADMIN_PASSWORD)
+    assert r.status_code == 200, r.text
     token = r.cookies["tg_session"]
     rows = db.query(PanelSession).all()
     assert len(rows) == 1

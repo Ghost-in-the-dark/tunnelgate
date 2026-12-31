@@ -24,7 +24,7 @@ from app.errors import ApiError
 from app.models import Router, RouterGrant, User
 from app.security import hash_password
 from app.services.access import accessible_router_ids, can_access_router, require_router_access
-from tests.conftest import provision_pin_mfa_for_username
+from tests.conftest import login_and_enrol, provision_pin_mfa_for_username
 
 
 def _login(client, username: str, password: str = "user-t3st-pass") -> str:
@@ -34,11 +34,10 @@ def _login(client, username: str, password: str = "user-t3st-pass") -> str:
     answer because a same-origin router page could fetch it back out of /api/auth/me. The body
     field stays as a fallback so the suite does not pin the transport.
     """
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    r = login_and_enrol(client, username, password)
     assert r.status_code == 200, r.text
-    token = r.cookies.get(get_settings().csrf_cookie_name) or r.json().get("csrf_token")
+    token = client.headers[get_settings().csrf_header]
     assert token, "login returned no CSRF token in the cookie or the body"
-    client.headers[get_settings().csrf_header] = token
     # Provisioned after login: the gate now demands MFA enrolled and a recent PIN.
     provision_pin_mfa_for_username(username)
     return token
@@ -158,9 +157,7 @@ def test_list_routers_for_a_viewer_contains_only_grants_and_matches_the_counters
     # admin_client IS client (the fixture logs in over the shared TestClient), so reusing it
     # here would silently assert against the viewer's own session.
     with TestClient(app) as admin_view:
-        login = admin_view.post(
-            "/api/auth/login", json={"username": "admin", "password": "admin-t3st-pass"}
-        )
+        login = login_and_enrol(admin_view, "admin", "admin-t3st-pass")
         assert login.status_code == 200
         assert admin_view.get("/api/v1/routers").json()["total"] == 2
 
@@ -210,9 +207,7 @@ def test_an_unknown_router_is_403_for_a_viewer_and_404_for_an_admin(client, api,
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "forbidden"
 
-    admin_login = client.post(
-        "/api/auth/login", json={"username": "admin", "password": "admin-t3st-pass"}
-    )
+    admin_login = login_and_enrol(client, "admin", "admin-t3st-pass")
     assert admin_login.status_code == 200
     r = client.get(f"/api/v1/routers/{unknown}")
     assert r.status_code == 404

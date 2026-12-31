@@ -7,6 +7,7 @@ import pytest
 
 from app import __version__
 from app.services import update_check
+from tests.conftest import login_and_enrol
 
 
 @pytest.fixture(autouse=True)
@@ -286,9 +287,7 @@ def test_update_answers_the_same_for_a_viewer(client, admin_client, make_user, m
     make_user("update-viewer")
     admin_answer = admin_client.get("/api/v1/update").json()
     with client.__class__(client.app) as viewer:
-        login = viewer.post(
-            "/api/auth/login", json={"username": "update-viewer", "password": "user-t3st-pass"}
-        )
+        login = login_and_enrol(viewer, "update-viewer", "user-t3st-pass")
         assert login.status_code == 200, login.text
         viewer_answer = viewer.get("/api/v1/update").json()
     assert viewer_answer == admin_answer

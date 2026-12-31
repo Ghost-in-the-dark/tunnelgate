@@ -95,7 +95,10 @@ npm run mock           # http://127.0.0.1:8080   admin / admin
 ```
 
 It is a development aid only - nothing in the bundle imports it. Sign in as
-`admin`, `operator` or `viewer` with password `admin`. Three wrong passwords
+`admin`, `operator` or `viewer` with password `admin`. Panel sign-in mirrors the
+real mandatory-MFA contract: `admin` and `operator` have a factor and get the
+code step (any 6 digits are accepted), while `viewer` has none and walks through
+the enrolment flow (password `admin`, any 6-digit code). Three wrong passwords
 lock the account for a few seconds so the 429 countdown can be seen. The mock
 also upgrades the console WebSocket, so the terminal is fully interactive
 (it echoes keystrokes and runs nothing).

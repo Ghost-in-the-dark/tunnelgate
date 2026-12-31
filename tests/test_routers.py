@@ -8,6 +8,7 @@ import pytest
 
 from app.config import RESERVED_SLUGS, SLUG_RE, get_settings, utcnow
 from app.models import AuditLog, BootstrapToken, Router, RouterRuntime
+from tests.conftest import login_and_enrol
 
 
 def _stable(c: Router) -> dict:
@@ -22,11 +23,10 @@ def _login(client, username: str, password: str = "user-t3st-pass") -> str:
     cookies. The body field is kept as a fallback: the point of this helper is to let the
     tests below state what a viewer may do, not to pin the transport of the token.
     """
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    r = login_and_enrol(client, username, password)
     assert r.status_code == 200, r.text
-    token = r.cookies.get(get_settings().csrf_cookie_name) or r.json().get("csrf_token")
+    token = client.headers[get_settings().csrf_header]
     assert token, "login returned no CSRF token in the cookie or the body"
-    client.headers[get_settings().csrf_header] = token
     return token
 
 

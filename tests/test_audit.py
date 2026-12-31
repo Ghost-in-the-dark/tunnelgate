@@ -7,17 +7,17 @@ import json
 from app.db import session_scope
 from app.models import User
 from app.security import hash_password
+from tests.conftest import login_and_enrol
 
 
 def _login(client, username: str, password: str) -> str:
-    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    r = login_and_enrol(client, username, password)
     assert r.status_code == 200, r.text
     # The token is no longer in the body; login writes it to the csrf cookie and mutating
     # routes need it back in the header as well (double submit).
     from app.config import get_settings
 
-    token = r.cookies[get_settings().csrf_cookie_name]
-    client.headers[get_settings().csrf_header] = token
+    token = client.headers[get_settings().csrf_header]
     return token
 
 
@@ -88,6 +88,7 @@ def test_audit_detail_is_stored_json_text(api):
 
 
 def test_audit_records_the_actor_ip(admin_client):
+    login_and_enrol(admin_client, "admin", "admin-t3st-pass")
     items = admin_client.get("/api/v1/audit").json()["items"]
     login_rows = [i for i in items if i["action"] == "auth.login"]
     assert login_rows
@@ -151,6 +152,9 @@ def test_audit_filters_by_router_id(api):
 
 
 def test_audit_filters_by_actor(api):
+    # api's admin client is a directly minted session (no auth.login row), so create a router
+    # to give the actor an audit row to filter by.
+    api.create_router("Actor Filtered")
     _viewer("actor-viewer")
     body = api.c.get("/api/v1/audit", params={"actor": "admin"}).json()
     assert body["items"]

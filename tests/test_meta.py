@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app import __version__
 from app.api.meta import HEALTH_VERSION_HEADER
 from app.main import create_app
+from tests.conftest import mint_session
 
 
 # --------------------------------------------------------------------------- health
@@ -249,10 +250,7 @@ def test_stats_are_scoped_to_the_routers_a_viewer_may_reach(client, api):
     assert admin.status_code == 200
     assert admin.json()["routers_total"] == 3
 
-    login = client.post(
-        "/api/auth/login", json={"username": "stats-viewer", "password": "user-t3st-pass"}
-    )
-    assert login.status_code == 200, login.text
+    mint_session(client, "stats-viewer")
     scoped = client.get("/api/v1/stats")
     assert scoped.status_code == 200
     body = scoped.json()

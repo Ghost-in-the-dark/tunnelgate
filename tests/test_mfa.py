@@ -235,7 +235,9 @@ def test_enrolment_requires_the_password_and_a_valid_code(client):
     assert "tg_session" not in client.cookies
     assert client.get("/api/auth/me").status_code == 401
 
-    r = client.post("/api/auth/mfa/enrol/totp/enable", json={"challenge_token": token, "code": code})
+    r = client.post(
+        "/api/auth/mfa/enrol/totp/enable", json={"challenge_token": token, "code": code}
+    )
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["enabled"] is True

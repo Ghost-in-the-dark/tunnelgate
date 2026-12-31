@@ -8,6 +8,34 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.11.3] - 2026-12-31
+
+### Added
+
+- **In-panel update notice.** `GET /api/v1/update` asks the GitHub releases API for the latest
+  TunnelGate tag, caches the answer for six hours (five minutes after a failure), times out
+  after 5 s and follows no redirect. While a newer version exists the SPA shows a dismissible
+  notice below the top bar with a link to the release notes, and Settings -> Panel gains a
+  read-only Updates card with the running version, the last check time and its result.
+  `TUNNELGATE_CHECK_FOR_UPDATES=0` disables the outbound lookup for air-gapped panels and
+  `TUNNELGATE_UPDATE_CHECK_URL` points it at a mirror; both are plain environment variables
+  rather than `Settings` fields, so the settings inventory stays at 68. Installing anything
+  remains a deliberate `scripts/update.sh` run by an operator.
+
+### Changed
+
+- **Refreshed panel design.** The web UI uses a new dark violet-navy palette with a light
+  variant, a faint mesh background, grouped navigation in a labelled sidebar (icon-only on
+  small screens) and a glass top bar with pill fleet counters. Solid accent and danger fills
+  moved to dedicated `--tg-accent-fill` / `--tg-danger-fill` tokens so white button text
+  keeps WCAG AA contrast; radii were tightened to 6/8/10/14 px. No route, API or behaviour
+  changes.
+
+### Upgrade notes
+
+- Panel-only release: no database changes, no agent changes (`CLIENT_VERSION` stays 1.4),
+  no new settings. Rebuild the SPA on upgrade as usual.
+
 ## [1.11.1] - 2026-12-30
 
 ### Added

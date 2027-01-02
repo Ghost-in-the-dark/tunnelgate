@@ -3160,6 +3160,60 @@ def test_the_console_key_path_prefers_the_routers_own_configuration() -> None:
 
 
 @pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_host_key_fingerprint_is_read_with_dropbearkey(tmp_path: Path) -> None:
+    """OpenWrt dropbear host keys are not OpenSSH files: ssh-keygen refuses them.
+
+    Measured on stock OpenWrt routers (OpenWrt 24.10): `ssh-keygen -lf
+    /etc/dropbear/dropbear_ed25519_host_key` fails with rc 255 ("is not a public key file")
+    while `dropbearkey -y -f` prints the public key and "Fingerprint: SHA256:...". An agent
+    that only called ssh-keygen reported nothing, and the panel then refused every console
+    open with console_host_key_unverified.
+    """
+    hk = tmp_path / "dropbear"
+    hk.mkdir()
+    (hk / "dropbear_ed25519_host_key").write_bytes(b"dropbear-private-key")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "dropbearkey"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'echo "Public key portion is:"\n'
+        'echo "ssh-ed25519 AAAAfake root@OpenWrt"\n'
+        'echo "Fingerprint: SHA256:dropbearFingerprintFromDevice="\n'
+    )
+    fake.chmod(0o755)
+    # ssh-keygen is deliberately absent/failing on that path: the test proves dropbearkey
+    # alone is enough, which is the case on an OpenWrt router.
+    script = tmp_path / "probe.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        + _function_body(HEARTBEAT, "dropbear_host_key_fingerprint") + "\n"
+        + "dropbear_host_key_fingerprint\n"
+    )
+    env = agent_env(tmp_path, TG_DROPBEAR_DIR=str(hk), PATH=f"{bindir}:/usr/bin:/bin")
+    result = run(shell_argv("dash", script), env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "SHA256:dropbearFingerprintFromDevice="
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_the_host_key_fingerprint_is_empty_when_there_is_no_key(tmp_path: Path) -> None:
+    """No dropbear key files: the heartbeat simply carries no console_host_key_fingerprint."""
+    hk = tmp_path / "dropbear"
+    hk.mkdir()
+    script = tmp_path / "probe.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        + _function_body(HEARTBEAT, "dropbear_host_key_fingerprint") + "\n"
+        + "dropbear_host_key_fingerprint\n"
+    )
+    env = agent_env(tmp_path, TG_DROPBEAR_DIR=str(hk))
+    result = run(shell_argv("dash", script), env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == ""
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
 def test_a_console_user_that_can_be_created_gets_its_own_key_file(tmp_path: Path) -> None:
     """The non-root console happy path: the DECISION is what was broken, so stub the primitives.
 

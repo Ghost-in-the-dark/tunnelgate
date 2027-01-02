@@ -515,13 +515,24 @@ detect_lan_ip() {
 # The panel's SSH client tries ed25519 before ecdsa or rsa, so the fingerprint of the first key
 # file in that order is the key the panel will actually see. The panel pins the first value it
 # receives and refuses to open the console while it has none.
+# OpenWrt's dropbear stores its private host keys in dropbear's own binary format, which OpenSSH
+# ssh-keygen refuses ("is not a public key file"), so the key is read with dropbearkey -y first;
+# the ssh-keygen path stays as a fallback for an OpenSSH-format key file.
 dropbear_host_key_fingerprint() {
-    command -v ssh-keygen >/dev/null 2>&1 || return 0
     _hk_dir=${TG_DROPBEAR_DIR:-/etc/dropbear}
     for _hk_name in dropbear_ed25519_host_key dropbear_ecdsa_host_key dropbear_rsa_host_key; do
         _hk_file="$_hk_dir/$_hk_name"
         [ -r "$_hk_file" ] || continue
-        _hk_fp=$(ssh-keygen -lf "$_hk_file" 2>/dev/null | awk 'NR == 1 { print $2 }')
+        _hk_fp=""
+        if command -v dropbearkey >/dev/null 2>&1; then
+            _hk_fp=$(dropbearkey -y -f "$_hk_file" 2>/dev/null | awk '/^Fingerprint:/ { print $2; exit }')
+        fi
+        case "$_hk_fp" in
+        SHA256:*) printf '%s' "$_hk_fp"; return 0 ;;
+        esac
+        if command -v ssh-keygen >/dev/null 2>&1; then
+            _hk_fp=$(ssh-keygen -lf "$_hk_file" 2>/dev/null | awk 'NR == 1 { print $2 }')
+        fi
         case "$_hk_fp" in
         SHA256:*) printf '%s' "$_hk_fp"; return 0 ;;
         esac

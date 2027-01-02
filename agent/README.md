@@ -305,8 +305,10 @@ keys in the file survive, and the uninstaller removes only that comment tag.
   read+write). It is stored on the panel in `router_luci_sessions` and injected only for
   `admin`/`operator`; a panel RCE or DB reader can therefore obtain router LuCI admin.
 * The agent reports the router's own dropbear host key fingerprint (`console_host_key_fingerprint`)
-  on every heartbeat; the panel pins it so a console refuses to dial a router it has not seen
-  keyed yet (`console_host_key_unverified`) and refuses a changed key.
+  on every heartbeat; it reads the key with `dropbearkey -y` because OpenWrt's dropbear host-key
+  files are not OpenSSH files (`ssh-keygen -lf` refuses them with "not a public key file").
+  The panel pins the reported value so a console refuses to dial a router it has not seen keyed
+  yet (`console_host_key_unverified`) and refuses a changed key.
 * The console key the heartbeat installs is restricted with `no-port-forwarding`,
   `no-agent-forwarding` and `no-X11-forwarding`; it keeps a pty because an interactive shell
   is the point. There is no `from=`: dropbear does not implement that option and discards the

@@ -3163,7 +3163,7 @@ def test_the_console_key_path_prefers_the_routers_own_configuration() -> None:
 def test_the_host_key_fingerprint_is_read_with_dropbearkey(tmp_path: Path) -> None:
     """OpenWrt dropbear host keys are not OpenSSH files: ssh-keygen refuses them.
 
-    Measured on stock OpenWrt routers (OpenWrt 24.10): `ssh-keygen -lf
+    Measured on stock OpenWrt routers: `ssh-keygen -lf
     /etc/dropbear/dropbear_ed25519_host_key` fails with rc 255 ("is not a public key file")
     while `dropbearkey -y -f` prints the public key and "Fingerprint: SHA256:...". An agent
     that only called ssh-keygen reported nothing, and the panel then refused every console

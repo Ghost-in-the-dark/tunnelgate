@@ -36,10 +36,16 @@ SCRYPT_N = 2**16
 SCRYPT_R = 8
 SCRYPT_P = 1
 # Upper bounds accepted from a stored hash string, so a corrupted row can never ask the
-# process for an absurd amount of memory. Legacy n=2**14 hashes are well inside them.
-SCRYPT_MAX_N = 2**18
-SCRYPT_MAX_R = 32
-SCRYPT_MAX_P = 8
+# process for an absurd amount of memory or CPU. They sit just above the current policy
+# (n=2**16, r=8, p=1); legacy n=2**14 hashes are well inside them. A database row asking
+# for more than this is treated as corrupt rather than honoured.
+SCRYPT_MAX_N = 2**17
+SCRYPT_MAX_R = 16
+SCRYPT_MAX_P = 4
+# The absolute memory ceiling for one verification (~128 MiB working set plus headroom).
+# n=2**17, r=16 would otherwise still be allowed by the individual bounds and request
+# ~256 MiB per login attempt.
+SCRYPT_MAX_MEMORY = 160 * 1024 * 1024
 TOKEN_BYTES = 32
 MIN_PASSWORD_LENGTH = 12
 
@@ -52,6 +58,13 @@ def _scrypt_maxmem(n: int, r: int, p: int) -> int:
     work.
     """
     return 128 * r * (n + p + 2) + 1024 * 1024
+
+
+def _scrypt_parameters_allowed(n: int, r: int, p: int) -> bool:
+    """Whether a stored hash's parameters are inside the accepted ceiling."""
+    if not (1 < n <= SCRYPT_MAX_N and 0 < r <= SCRYPT_MAX_R and 0 < p <= SCRYPT_MAX_P):
+        return False
+    return _scrypt_maxmem(n, r, p) <= SCRYPT_MAX_MEMORY
 
 
 # --------------------------------------------------------------------------- passwords
@@ -79,7 +92,7 @@ def verify_password(password: str, encoded: str | None) -> bool:
         if scheme != "scrypt":
             return False
         n, r, p = int(n_s), int(r_s), int(p_s)
-        if not (1 < n <= SCRYPT_MAX_N and 0 < r <= SCRYPT_MAX_R and 0 < p <= SCRYPT_MAX_P):
+        if not _scrypt_parameters_allowed(n, r, p):
             return False
         expected = base64.b64decode(hash_b64)
         dk = hashlib.scrypt(
@@ -94,6 +107,36 @@ def verify_password(password: str, encoded: str | None) -> bool:
         return hmac.compare_digest(dk, expected)
     except (ValueError, TypeError):
         return False
+
+
+def password_needs_rehash(encoded: str | None) -> bool:
+    """Whether a stored hash was made with weaker parameters than the current policy.
+
+    Older hashes (for example the n=2**14 ones from before the cost was raised) still
+    verify; this tells a successful verification to replace them while the plaintext is
+    in hand. A hash already at or above the current cost is left alone, so a stronger
+    stored hash is never downgraded.
+    """
+    if not encoded:
+        return True
+    try:
+        scheme, n_s, r_s, p_s, *_rest = encoded.split("$")
+        if scheme != "scrypt":
+            return True
+        n, r, p = int(n_s), int(r_s), int(p_s)
+    except (AttributeError, ValueError):
+        return True
+    return n < SCRYPT_N or r < SCRYPT_R or p < SCRYPT_P
+
+
+def rehash_password(password: str, encoded: str | None) -> str | None:
+    """A fresh hash when the stored one is weaker than policy, else None.
+
+    Call only after the plaintext password has been verified against `encoded`.
+    """
+    if not password_needs_rehash(encoded):
+        return None
+    return hash_password(password)
 
 
 # A short built-in list, not a dictionary: the goal is to stop the handful of passwords that

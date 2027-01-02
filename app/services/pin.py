@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from ..config import utcnow
 from ..models import PanelSession, User, UserPin, UserPinPass
-from ..security import hash_password, verify_password
+from ..security import hash_password, rehash_password, verify_password
 from .mfa import user_has_mfa
 
 # A 6-digit numeric PIN: the shape asked for in the requirement. Kept strict so a pasted password
@@ -190,6 +190,11 @@ def check_pin(db: Session, user: User, pin: str, *, session_id: str | None = Non
     if pin_is_locked(row):
         return PIN_LOCKED
     if verify_password(pin, row.pin_hash):
+        # A PIN hashed before the scrypt cost was raised is upgraded on a successful entry,
+        # the same way a password is at login: the plaintext PIN is only in hand here.
+        upgraded = rehash_password(pin, row.pin_hash)
+        if upgraded is not None:
+            row.pin_hash = upgraded
         row.failed_attempts = 0
         row.locked_until = None
         row.last_verified_at = now

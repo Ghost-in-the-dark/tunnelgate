@@ -813,8 +813,8 @@ Two consequences for an install:
   the agent verifies the signature against the `agent_pubkey` pinned at install time, verifies
   the archive, replaces its own scripts and bumps `tunnelgate.main.client_version` without
   restarting the tunnel (see `docs/INSTALL_ROUTER.md`). The signing key lives in
-  `<data_dir>/agent-signing.key` (0600), is generated on first use, and must be backed up with
-  the database; back up `<data_dir>/agent-signing.pub` too or re-run the installer on routers
+  `<data_dir>/agent-signing.key` (0600), is generated on first use, and is backed up with
+  the database by `scripts/update.sh`; back up `<data_dir>/agent-signing.pub` too or re-run the installer on routers
   if the key is lost. Agents older than 1.1 - including any router that predates passwordless
   LuCI - do not understand `desired.agent_update` and still need one installer re-run or key
   rotation to join the self-updating fleet; agents from before agent 1.5 (no `agent_pubkey` in
@@ -1384,7 +1384,7 @@ What it does, in this order, for a reason:
 
 | step | why in that position |
 | --- | --- |
-| backup into `/var/backups/tunnelgate/update-<UTC stamp>/` (0700) | a backup taken after the first write records the damage instead of preventing it. It holds `sqlite3 .backup` of the database, `/etc/tunnelgate.env`, `authorized_keys`, both routes files, `pip freeze` and a `code.tar.gz` for an offline rollback |
+| backup into `/var/backups/tunnelgate/update-<UTC stamp>/` (0700) | a backup taken after the first write records the damage instead of preventing it. It holds `sqlite3 .backup` of the database, `/etc/tunnelgate.env`, `authorized_keys`, `agent-signing.key` (0600) and `.pub`, both routes files, `pip freeze` and a `code.tar.gz` for an offline rollback |
 | install the new dependencies into the existing venv | |
 | run `check-schema` with the **new** code against a **snapshot** of the database | `check-schema` calls `init-db`, so pointing it at the live file would create tables in production while you are still deciding whether to continue. On drift the update stops **before** the swap, prints the `ALTER TABLE` statements, restores `pip freeze`, and leaves the running panel on the old version |
 | build `web/dist` | it is not in the repository, so a code-only update serves a stale SPA |
@@ -1452,7 +1452,8 @@ Run `app.cli init-db` once. Nothing else changes - the application code is diale
 
 ## 11. Backups
 
-Two things must be backed up **together**, or a restore will leave routers unable to reconnect:
+Two things must be backed up **together**, or a restore will leave routers unable to reconnect;
+also keep `agent-signing.key` (and `.pub`) or routers reject agent updates after a rebuild:
 
 ```bash
 # DB (consistent snapshot even while running)
@@ -1460,6 +1461,8 @@ sqlite3 /var/lib/tunnelgate/tunnelgate.db ".backup /var/backups/tg.db"
 
 # the keys that DB rows correspond to
 cp /var/lib/tunnelgate/.ssh/authorized_keys /var/backups/tg.authorized_keys
+cp /var/lib/tunnelgate/agent-signing.key /var/backups/tg.agent-signing.key
+cp /var/lib/tunnelgate/agent-signing.pub /var/backups/tg.agent-signing.pub
 ```
 
 `TUNNELGATE_SECRET_KEY` must be backed up **separately** (a password manager or a sealed

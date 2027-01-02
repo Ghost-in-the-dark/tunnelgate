@@ -22,8 +22,14 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
   now reports the calling session's window.
 - **scrypt cost raised to `n=2**16` (64 MiB working memory).** New and changed passwords and
   PINs are hashed at the new cost; existing `n=2**14` hashes still verify (the parameters
-  travel in the stored string). The `maxmem` limit is derived from the hash parameters and
-  bounded (`SCRYPT_MAX_N/R/P`) so a corrupted row cannot request unbounded memory.
+  travel in the stored string, and a successful password or PIN check rehashes a weaker
+  stored hash to the current policy). The `maxmem` limit is derived from the hash parameters
+  and bounded (`SCRYPT_MAX_N/R/P`, `SCRYPT_MAX_MEMORY` ~160 MiB) so a corrupted row cannot
+  request unbounded memory or CPU.
+- **`scripts/update.sh` backs up `agent-signing.key` (0600) and `.pub`.** They live in the
+  data directory, not the database; a restore without them made the panel mint a fresh
+  signing key and every router with the old key pinned refuse agent updates until the
+  installer was re-run on each one.
 - **Agent bundle updates are signed, not just checksummed.** A new usign-format Ed25519 key
   (`<data_dir>/agent-signing.key`, 0600, generated on first use) signs every agent bundle; its
   public half is injected into the install script as `TG_AGENT_PUBKEY` and pinned on the router
@@ -76,8 +82,8 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
   is required.
 - Re-run the router installer once per router to pin the agent-signing public key before
   agent 1.5 can self-update. The panel's signing key stays in `<data_dir>/agent-signing.key`
-  (back it up with the database; without it a router's pinned key will not match after a
-  panel rebuild until the installer is re-run with the new key).
+  (the updater now copies it into its backup; without it a router's pinned key will not
+  match after a panel rebuild until the installer is re-run with the new key).
 - Panel-only change otherwise: rebuild the SPA on upgrade as usual.
 
 ## [1.11.5] - 2026-12-31

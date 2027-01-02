@@ -7,16 +7,34 @@ Basic-auth cases below are the exact payloads stock OpenWrt's uclient-fetch send
 from __future__ import annotations
 
 import base64
+import hashlib
+import secrets
 from pathlib import Path
 
 import pytest
 
 from app.security import (
     MIN_PASSWORD_LENGTH,
+    SCRYPT_MAX_N,
+    SCRYPT_MAX_R,
+    SCRYPT_N,
+    SCRYPT_R,
     WWW_AUTHENTICATE_BASIC,
     basic_auth_username,
+    hash_password,
     password_problem,
+    password_needs_rehash,
+    rehash_password,
+    verify_password,
 )
+
+
+def _scrypt_hash(password: str, n: int, r: int = 8, p: int = 1) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(
+        password.encode(), salt=salt, n=n, r=r, p=p, maxmem=128 * r * (n + p + 2) + 1024 * 1024
+    )
+    return f"scrypt${n}${r}${p}${base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
 
 
 def _basic(payload: str) -> str:
@@ -237,3 +255,55 @@ def test_a_legacy_short_hash_still_logs_in(client, make_user):
     assert r.status_code == 200, r.text
     assert r.json()["mfa_enrolment_required"] is True
     assert "csrf_token" not in r.json()
+
+
+def test_the_ceiling_rejects_a_hash_that_asks_for_too_much_memory_or_cpu():
+    """A corrupted or attacker-written row must not make one verification huge."""
+    # The ceiling sits just above the current policy, not at the "anything goes" bound.
+    assert SCRYPT_MAX_N <= 2**17 and SCRYPT_MAX_R <= 16
+    # Rejected before a single scrypt byte is computed, so these shapes are cheap to write.
+    salt = base64.b64encode(b"0123456789abcdef").decode()
+    digest = base64.b64encode(b"d" * 32).decode()
+    assert verify_password("pw", f"scrypt${SCRYPT_MAX_N * 2}$1$1${salt}${digest}") is False
+    assert verify_password("pw", f"scrypt$16384${SCRYPT_MAX_R * 2}$1${salt}${digest}") is False
+    assert verify_password("pw", f"scrypt$16384$8${SCRYPT_MAX_N}$1${salt}${digest}") is False
+    # A legacy n=2**14 hash and the current policy hash still verify.
+    assert verify_password("pw", _scrypt_hash("pw", n=2**14, r=8, p=1)) is True
+    assert verify_password("pw", hash_password("pw")) is True
+
+
+def test_rehash_only_upgrades_weaker_stored_hashes():
+    legacy = _scrypt_hash("pw", n=2**14, r=8, p=1)
+    assert password_needs_rehash(legacy) is True
+    fresh = hash_password("pw")
+    assert password_needs_rehash(fresh) is False
+    assert rehash_password("pw", fresh) is None
+    upgraded = rehash_password("pw", legacy)
+    assert upgraded is not None
+    assert upgraded.split("$")[1:4] == [str(SCRYPT_N), str(SCRYPT_R), "1"]
+    assert verify_password("pw", upgraded) is True
+    assert password_needs_rehash("") is True
+
+
+def test_a_legacy_password_hash_is_upgraded_on_successful_login(client, make_user, db):
+    """Old 2^14 hashes must not stay at the old cost for an account that never changes it."""
+    from app.models import User
+
+    user_id = make_user("legacy-upgrade", role="viewer", password="x")
+    legacy = _scrypt_hash("legacy-upgrade-pass", n=2**14, r=8, p=1)
+    row = db.query(User).filter_by(id=user_id).one()
+    row.password_hash = legacy
+    db.commit()
+
+    r = client.post(
+        "/api/auth/login",
+        json={"username": "legacy-upgrade", "password": "legacy-upgrade-pass"},
+    )
+    # No MFA enrolled yet: the password step answers with an enrolment challenge, still a
+    # successful password verification and enough to upgrade the stored hash.
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    stored = db.query(User).filter_by(id=user_id).one().password_hash
+    assert stored != legacy
+    assert stored.split("$")[1] == str(SCRYPT_N)
+    assert verify_password("legacy-upgrade-pass", stored) is True

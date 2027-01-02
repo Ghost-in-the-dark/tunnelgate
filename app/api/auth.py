@@ -39,6 +39,7 @@ from ..security import (
     hash_token,
     new_token,
     password_problem,
+    rehash_password,
     verify_password,
 )
 from ..services import mfa as mfa_service
@@ -251,6 +252,12 @@ async def login(
         raise ApiError(401, "invalid_credentials", "Wrong username or password")
 
     limiter.reset(*keys)
+    # The password is verified: if the stored hash predates the current cost, replace it now
+    # while the plaintext is in hand. Old n=2**14 hashes otherwise stay weak forever for an
+    # account that never changes its password.
+    upgraded = rehash_password(payload.password, user.password_hash)
+    if upgraded is not None:
+        user.password_hash = upgraded
     # Password is correct. Every sign-in must include a second factor: an account with one
     # gets a login challenge, and an account without one is sent to enrolment. No session
     # cookie is written here, so a stolen password alone cannot call the API.

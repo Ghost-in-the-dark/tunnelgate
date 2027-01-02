@@ -279,10 +279,12 @@ while the UI still reported "ready".
   trailing whitespace, not the username, at least two of letters/digits/symbols, and a small
   built-in list of common passwords is refused on creation and change. Existing hashes keep
   working at login regardless of the rules in force when they were set, and older `n=2^14`
-  hashes still verify because the parameters travel in the hash string.
+  hashes still verify because the parameters travel in the hash string; a successful password
+  or PIN verification replaces any hash weaker than the current policy (rehash on login).
   *Limitation*: scrypt at these parameters is costly after a DB leak but is still weaker than
   Argon2id at equal wall-clock time; the `maxmem` limit is derived from the parameters and
-  bounded (`SCRYPT_MAX_N/R/P`) so a corrupted row cannot request unbounded memory.
+  bounded (`SCRYPT_MAX_N/R/P`, `SCRYPT_MAX_MEMORY` ~160 MiB per check) so a corrupted row
+  cannot request unbounded memory or CPU.
 * **Sessions**: opaque 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie; the DB stores only
   its SHA-256. Server-side revocation is immediate (logout, password change, admin action).
   `Secure` is set when the request arrived over HTTPS from a trusted proxy (the normal case
@@ -806,6 +808,7 @@ assumption).
       trade-off was accepted deliberately
 - [ ] Wildcard DNS `*.<domain>` points at the VPS; the certificate covers it
 - [ ] Backups include the SQLite file **and** `authorized_keys` (they must stay consistent)
+- [ ] Backups include `agent-signing.key` (0600) and `.pub`; `scripts/update.sh` copies them
 - [ ] Rotate every router key at least once after the initial rollout to prove the flow
 - [ ] Check `/api/v1/audit` for unexpected `router.exchange` rows
 - [ ] Back up `<data_dir>/agent-signing.key` **with** the database: without it the panel cannot

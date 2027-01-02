@@ -345,7 +345,7 @@ These are decisions, not gaps - each one is written down with its reasoning.
 
 1. **A panel RCE can decrypt console keys** (they must be unsealed per handshake). Tunnel keys are
    never stored. Mitigate by keeping the panel minimal and ringing it with a network policy.
-2. **scrypt parameters** (`n=2^16`, 64 MiB) make a leaked hash costly but are still weaker than Argon2id at equal wall-clock time.
+2. **scrypt parameters** (`n=2^16`, 64 MiB) make a leaked hash costly but are still weaker than Argon2id at equal wall-clock time; verification is bounded (`SCRYPT_MAX_N/R/P`, ~160 MiB) and a weaker stored hash is rehashed on the next successful password or PIN check.
 3. **MFA is mandatory for panel sign-in and for protected opens.** TOTP, passkeys and recovery
    codes can be enrolled in Settings, and passkey-only sign-in is available from the login page.
    An account with nothing enrolled cannot get a session: the login flow hands it a TOTP

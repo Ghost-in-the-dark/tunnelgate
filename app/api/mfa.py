@@ -51,6 +51,7 @@ from ..security import (
     decrypt_secret,
     encrypt_secret,
     new_token,
+    rehash_password,
     verify_password,
 )
 from ..services import mfa as mfa_service
@@ -129,6 +130,9 @@ def _complete_login(db, user: User, request: Request, response: Response, settin
 def _require_password(payload: PasswordConfirmIn, user: User) -> None:
     if not verify_password(payload.password, user.password_hash):
         raise ApiError(403, "invalid_credentials", "The current password is not correct")
+    upgraded = rehash_password(payload.password, user.password_hash)
+    if upgraded is not None:
+        user.password_hash = upgraded
 
 
 def _credential_dict(payload) -> dict:
@@ -512,6 +516,9 @@ async def enrol_totp_setup(
         )
         db.commit()
         raise ApiError(403, "invalid_credentials", "The current password is not correct")
+    upgraded = rehash_password(payload.password, user.password_hash)
+    if upgraded is not None:
+        user.password_hash = upgraded
     existing = mfa_service.user_totp(db, user.id)
     if existing is not None and existing.enabled:
         raise ApiError(409, "totp_already_enabled", "An authenticator app is already enabled")

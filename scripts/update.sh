@@ -536,6 +536,16 @@ else
     if [ -f "$DATA_DIR/.ssh/authorized_keys" ]; then
         cp -p "$DATA_DIR/.ssh/authorized_keys" "$BACKUP_DIR/authorized_keys"
     fi
+    # The agent-bundle signing key lives in the data directory, not the database. Without it
+    # a restore makes the panel generate a fresh key and every router with the old key pinned
+    # refuses agent updates until the installer is re-run on each of them.
+    if [ -f "$DATA_DIR/agent-signing.key" ]; then
+        cp -p "$DATA_DIR/agent-signing.key" "$BACKUP_DIR/agent-signing.key"
+        chmod 0600 "$BACKUP_DIR/agent-signing.key"
+        if [ -f "$DATA_DIR/agent-signing.pub" ]; then
+            cp -p "$DATA_DIR/agent-signing.pub" "$BACKUP_DIR/agent-signing.pub"
+        fi
+    fi
     for f in /etc/nginx/tunnelgate/routes.conf /etc/nginx/tunnelgate/routes.auth.conf; do
         if [ -f "$f" ]; then
             cp -p "$f" "$BACKUP_DIR/$(basename "$f")"

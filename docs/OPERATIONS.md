@@ -214,11 +214,13 @@ The bundle contains no private keys (the panel never has any) but it does contai
 ## 5. Backup, restore, upgrades
 
 Back up **together**: `tunnelgate.db`, `authorized_keys`, `/etc/tunnelgate.env` (secret key
-separately and encrypted), `routes.conf` and the nginx site.
+separately and encrypted), `agent-signing.key` (and `.pub`), `routes.conf` and the nginx site.
 
 ```bash
 sqlite3 /var/lib/tunnelgate/tunnelgate.db ".backup '/var/backups/tg.db'"
 cp /var/lib/tunnelgate/.ssh/authorized_keys /var/backups/tg.keys
+cp /var/lib/tunnelgate/agent-signing.key /var/backups/tg.agent-signing.key
+cp /var/lib/tunnelgate/agent-signing.pub /var/backups/tg.agent-signing.pub
 ```
 
 Restore: stop the panel → copy DB + authorized_keys → start → `app.cli doctor` → check
@@ -242,7 +244,8 @@ install a release whose schema needs hand work until you have applied it and re-
 
 Backups taken by the updater live in `/var/backups/tunnelgate/update-<stamp>/` (mode 0700) and
 contain enough to roll back offline: `code.tar.gz`, `pip-freeze.txt`, the database snapshot,
-the env file, `authorized_keys` and both routes files. **The updater never deletes an old
+the env file, `authorized_keys`, `agent-signing.key` (0600) and `.pub`, and both routes files.
+**The updater never deletes an old
 backup** - each update adds one, so prune them yourself once you are confident in a version:
 
 ```bash

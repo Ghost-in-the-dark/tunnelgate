@@ -22,7 +22,7 @@ from ..deps import CurrentSession, CurrentUser, DbSession, SettingsDep, client_i
 from ..errors import ApiError
 from ..models import User
 from ..schemas import PinChangeIn, PinSetupIn, PinStatusOut, PinVerifyIn, iso
-from ..security import RateLimiter, verify_password
+from ..security import RateLimiter, rehash_password, verify_password
 from ..services import mfa as mfa_service
 from ..services import pin as pin_service
 from ..services.audit import record as audit_record
@@ -96,6 +96,9 @@ def pin_setup(
     """Set the first PIN. Refused when a PIN already exists (use /change or /verify)."""
     if not verify_password(payload.password, user.password_hash):
         raise ApiError(403, "invalid_credentials", "The current password is not correct")
+    upgraded = rehash_password(payload.password, user.password_hash)
+    if upgraded is not None:
+        user.password_hash = upgraded
     if pin_service.get_pin(db, user.id) is not None:
         raise ApiError(409, "pin_already_set", "A PIN is already set for this account")
     if not mfa_service.user_has_mfa(db, user.id):
@@ -187,6 +190,10 @@ def pin_change(
     password_ok = payload.password is not None and verify_password(
         payload.password, user.password_hash
     )
+    if password_ok:
+        upgraded = rehash_password(payload.password, user.password_hash)
+        if upgraded is not None:
+            user.password_hash = upgraded
     if not password_ok and payload.old_pin is None:
         if payload.password is None:
             raise ApiError(

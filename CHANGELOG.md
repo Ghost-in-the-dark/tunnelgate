@@ -8,6 +8,68 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.12.0] - 2027-01-02
+
+Security release for the findings left after 1.11.5-r1, including a critical fix to the router
+agent 1.6 host-key reporting.
+
+### Security
+
+- **Console host keys are reported by the router, not learned by trust on first use.** Agent 1.6
+  sends the SHA-256 fingerprint of its own dropbear host key as `console_host_key_fingerprint`
+  on the authenticated heartbeat; the panel pins the first well-formed value on the router
+  (`Router.console_host_key_fingerprint` / `console_host_key_seen_at`). A console open is
+  refused with `409 console_host_key_unverified` (state `host_key_unverified`) while no key has
+  been reported, so the dial never runs before the key is known; a later handshake with a
+  different key still fails with `console_auth_failed` / `502`. A heartbeat that reports a
+  different or malformed key never replaces the pin: the mismatch is logged and an admin clears
+  it with `DELETE /api/v1/routers/{id}/console/host-key`, after which the next heartbeat re-pins
+  the key the router reports. The old first-open pinning (`record_host_key_pin`) is gone.
+- **`scripts/update.sh` backs up `agent-signing.key` (0600) and `.pub`.** They live in the
+  data directory, not the database; a restore without them made the panel mint a fresh
+  signing key and every router with the old key pinned refuse agent updates until the
+  installer was re-run on each one.
+- **Weak stored password and PIN hashes are upgraded on a successful check.** After a successful
+  password or PIN verification the stored hash is replaced with a fresh one at the current scrypt
+  cost (`n=2**16`, 64 MiB) while the plaintext is in hand; a hash already at or above the
+  policy is left alone. Applied at panel sign-in, the MFA password re-check, `/api/auth/pin/setup`
+  and `/api/auth/pin/change`, and `/api/auth/pin/verify`.
+- **Stored scrypt parameters are bounded tighter.** `SCRYPT_MAX_N` is `2**17`, `SCRYPT_MAX_R`
+  is 16, `SCRYPT_MAX_P` is 4 and the derived memory ceiling is `SCRYPT_MAX_MEMORY` (160 MiB),
+  so a corrupt row that asks for more is treated as invalid rather than honoured.
+
+### Fixed
+
+- **The router agent could not report its dropbear console host key on OpenWrt.** OpenWrt's
+  dropbear host-key files are not OpenSSH files and `ssh-keygen -lf` rejects them ("is not a
+  public key file"), so agent 1.6 sent an empty fingerprint and a console open would have been
+  refused with `console_host_key_unverified` until the key was pinned by hand.
+  `dropbear_host_key_fingerprint` now reads the key with `dropbearkey -y -f` (falling back to
+  `ssh-keygen -lf` where dropbearkey is absent).
+
+### Changed
+
+- **The router agent is at `CLIENT_VERSION` 1.6.** It verifies bundle signatures with `usign`
+  and reports its dropbear console host-key fingerprint on the heartbeat.
+  Agents 1.1 and newer pick it up through the normal self-update once the router has
+  `agent_pubkey` pinned; **an installed 1.4 router has no pinned key yet, so re-run the
+  installer (or rotate the key from the panel) once** to pin it - until then the new agent
+  refuses the update (`no agent_pubkey pinned in UCI`). Agent 1.4 ignores the new fields.
+
+### Upgrade notes
+
+- **Routers still on agent 1.5 (or older) cannot open a console until they self-update to
+  agent 1.6**, because they do not report their console host key; the panel answers
+  `409 console_host_key_unverified`. An agent with `tunnelgate.main.agent_pubkey` pinned picks
+  up 1.6 on its next heartbeat.
+- Routers whose console host key was pinned by the old first-use TOFU keep that pin: agent 1.6
+  reports the same fingerprint, so no action is needed. A router that never had a console
+  opened has no pin and reports its key on the next heartbeat.
+- The panel's signing key stays in `<data_dir>/agent-signing.key`; the updater now copies it
+  into its backup (without it a router's pinned key will not match after a panel rebuild until
+  the installer is re-run with the new key).
+- Panel-only change otherwise: rebuild the SPA on upgrade as usual.
+
 ## [1.11.5-r1] - 2027-01-02
 
 Beta build of 1.11.5 that closes the remaining findings of the security review (items 1-6).
@@ -22,14 +84,8 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
   now reports the calling session's window.
 - **scrypt cost raised to `n=2**16` (64 MiB working memory).** New and changed passwords and
   PINs are hashed at the new cost; existing `n=2**14` hashes still verify (the parameters
-  travel in the stored string, and a successful password or PIN check rehashes a weaker
-  stored hash to the current policy). The `maxmem` limit is derived from the hash parameters
-  and bounded (`SCRYPT_MAX_N/R/P`, `SCRYPT_MAX_MEMORY` ~160 MiB) so a corrupted row cannot
-  request unbounded memory or CPU.
-- **`scripts/update.sh` backs up `agent-signing.key` (0600) and `.pub`.** They live in the
-  data directory, not the database; a restore without them made the panel mint a fresh
-  signing key and every router with the old key pinned refuse agent updates until the
-  installer was re-run on each one.
+  travel in the stored string). The `maxmem` limit is derived from the hash parameters and
+  bounded (`SCRYPT_MAX_N/R/P`) so a corrupted row cannot request unbounded memory.
 - **Agent bundle updates are signed, not just checksummed.** A new usign-format Ed25519 key
   (`<data_dir>/agent-signing.key`, 0600, generated on first use) signs every agent bundle; its
   public half is injected into the install script as `TG_AGENT_PUBKEY` and pinned on the router
@@ -44,16 +100,6 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
   `deploy/docker/entrypoint.sh`, `scripts/dev.sh`) passes `--ws-per-message-deflate False` to
   uvicorn, so the console WebSocket no longer negotiates `permessage-deflate` (the CRIME/BREACH
   oracle over keystrokes). nginx `gzip on` for HTTP responses is unchanged.
-- **Console host keys are reported by the router, not learned by trust on first use.** Agent 1.6
-  sends the SHA-256 fingerprint of its own dropbear host key as `console_host_key_fingerprint`
-  on the authenticated heartbeat; the panel pins the first well-formed value on the router
-  (`Router.console_host_key_fingerprint` / `console_host_key_seen_at`). A console open is
-  refused with `409 console_host_key_unverified` (state `host_key_unverified`) while no key has
-  been reported, so the dial never runs before the key is known; a later handshake with a
-  different key still fails with `console_auth_failed` / `502`. A heartbeat that reports a
-  different or malformed key never replaces the pin: the mismatch is logged and an admin clears
-  it with `DELETE /api/v1/routers/{id}/console/host-key`, after which the next heartbeat re-pins
-  the key the router reports. The old first-open pinning (`record_host_key_pin`) is gone.
 - **`POST /api/auth/remember` rotates the session bearer and CSRF token.** Both cookies get new
   values on every call (and both old ones stop working); the audit detail gains `"rotated": true`.
 - **`POST /api/auth/pin/change` accepts the current PIN as well as the account password.**
@@ -78,8 +124,7 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
 
 ### Changed
 
-- **The router agent is at `CLIENT_VERSION` 1.6.** It verifies bundle signatures with `usign`
-  and reports its dropbear console host-key fingerprint on the heartbeat.
+- **The router agent is at `CLIENT_VERSION` 1.5.** It verifies bundle signatures with `usign`.
   Agents 1.1 and newer pick it up through the normal self-update once the router has
   `agent_pubkey` pinned; **an installed 1.4 router has no pinned key yet, so re-run the
   installer (or rotate the key from the panel) once** to pin it - until then the new agent
@@ -93,8 +138,8 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
   is required.
 - Re-run the router installer once per router to pin the agent-signing public key before
   agent 1.5 can self-update. The panel's signing key stays in `<data_dir>/agent-signing.key`
-  (the updater now copies it into its backup; without it a router's pinned key will not
-  match after a panel rebuild until the installer is re-run with the new key).
+  (back it up with the database; without it a router's pinned key will not match after a
+  panel rebuild until the installer is re-run with the new key).
 - Panel-only change otherwise: rebuild the SPA on upgrade as usual.
 
 ## [1.11.5] - 2026-12-31

@@ -1190,7 +1190,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.11.5-r1",
+"version": "1.12.0",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},
@@ -1230,7 +1230,7 @@ and is not scoped.
 ### `GET /api/v1/update`
 
 ```json
-{"current_version": "1.11.5-r1", "latest_version": "1.12.0", "available": true,
+{"current_version": "1.12.0", "latest_version": "1.12.0", "available": true,
  "release_url": "https://github.com/Ghost-in-the-dark/tunnelgate/releases/tag/v1.12.0",
  "published_at": "2026-12-30T00:00:00Z", "checked_at": "2026-12-30T04:00:00Z",
  "error": null, "enabled": true}

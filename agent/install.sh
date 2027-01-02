@@ -51,7 +51,7 @@ set -u
 # explicitly below, so this default never gets in the way.
 umask 077
 
-CLIENT_VERSION="1.6"
+CLIENT_VERSION="1.7"
 EXCHANGE_PATH="/api/v1/routers/bootstrap/exchange"
 
 # Absolute paths on a real OpenWrt install. Each can be redirected for testing (the test
@@ -1090,7 +1090,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.6"
+CLIENT_VERSION="1.7"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -1577,13 +1577,32 @@ detect_lan_ip() {
 # OpenWrt's dropbear stores its private host keys in dropbear's own binary format, which OpenSSH
 # ssh-keygen refuses ("is not a public key file"), so the key is read with dropbearkey -y first;
 # the ssh-keygen path stays as a fallback for an OpenSSH-format key file.
+# dropbear only prints SHA256 fingerprints since 2022.82; older dropbear (OpenWrt 19.07, 21.02)
+# prints md5. The public key line is stable in both, so the SHA256 is computed from its blob
+# here (busybox has base64 and sha256sum). The raw hex-to-bytes conversion uses awk printf "%c"
+# because OpenWrt has no xxd.
 dropbear_host_key_fingerprint() {
     _hk_dir=${TG_DROPBEAR_DIR:-/etc/dropbear}
     for _hk_name in dropbear_ed25519_host_key dropbear_ecdsa_host_key dropbear_rsa_host_key; do
         _hk_file="$_hk_dir/$_hk_name"
         [ -r "$_hk_file" ] || continue
         _hk_fp=""
+        _hk_pub=""
         if command -v dropbearkey >/dev/null 2>&1; then
+            _hk_pub=$(dropbearkey -y -f "$_hk_file" 2>/dev/null | awk '/^(ssh-|ecdsa-)/ { print $2; exit }')
+        fi
+        if [ -n "$_hk_pub" ] && command -v base64 >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then
+            _hk_hex=$(printf '%s' "$_hk_pub" | base64 -d 2>/dev/null | sha256sum 2>/dev/null | awk '{ print $1 }')
+            if [ "${#_hk_hex}" -eq 64 ]; then
+                _hk_fp="SHA256:$(printf '%s' "$_hk_hex" | LC_ALL=C awk 'BEGIN { hex = "0123456789abcdef" }
+                    {
+                        line = tolower($0)
+                        for (i = 1; i <= length(line); i += 2)
+                            printf "%c", (index(hex, substr(line, i, 1)) - 1) * 16 + (index(hex, substr(line, i + 1, 1)) - 1)
+                    }' | base64 2>/dev/null | tr -d '\n=')"
+            fi
+        fi
+        if [ -z "$_hk_fp" ] && command -v dropbearkey >/dev/null 2>&1; then
             _hk_fp=$(dropbearkey -y -f "$_hk_file" 2>/dev/null | awk '/^Fingerprint:/ { print $2; exit }')
         fi
         case "$_hk_fp" in
@@ -2125,6 +2144,12 @@ case "$http_code" in
 *) log "console_installed report failed: HTTP ${http_code:-none}" ;;
 esac
 exit 0
+                _hk_fp="SHA256:$(printf '%s' "$_hk_hex" | LC_ALL=C awk 'BEGIN { hex = "0123456789abcdef" }
+                    {
+                        line = tolower($0)
+                        for (i = 1; i <= length(line); i += 2)
+                            printf "%c", (index(hex, substr(line, i, 1)) - 1) * 16 + (index(hex, substr(line, i + 1, 1)) - 1)
+                    }' | base64 2>/dev/null | tr -d '\n=')"
 TG_EOF_HB
     chmod 0755 "$HB_BIN" || err "cannot chmod $HB_BIN"
     log "heartbeat sender written to $HB_BIN"

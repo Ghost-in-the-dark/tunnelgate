@@ -662,7 +662,7 @@ id is never echoed in the response.
                      "username": "tunnelgate",
                      "host_key_fingerprint": "SHA256:...",
                      "host_key_type": "ssh-ed25519"},
-             "agent_update": {"version": "1.6",
+             "agent_update": {"version": "1.7",
                               "url": "https://panel.example.com/api/v1/routers/9f3c.../agent-update",
                               "sha256": "<64 hex>",
                               "signature": "<base64 usign Ed25519 signature>"}},
@@ -1190,7 +1190,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.12.0",
+"version": "1.12.1",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},
@@ -1230,8 +1230,8 @@ and is not scoped.
 ### `GET /api/v1/update`
 
 ```json
-{"current_version": "1.12.0", "latest_version": "1.12.0", "available": true,
- "release_url": "https://github.com/Ghost-in-the-dark/tunnelgate/releases/tag/v1.12.0",
+{"current_version": "1.12.1", "latest_version": "1.12.1", "available": true,
+ "release_url": "https://github.com/Ghost-in-the-dark/tunnelgate/releases/tag/v1.12.1",
  "published_at": "2026-12-30T00:00:00Z", "checked_at": "2026-12-30T04:00:00Z",
  "error": null, "enabled": true}
 ```

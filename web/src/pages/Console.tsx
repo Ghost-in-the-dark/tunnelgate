@@ -193,7 +193,7 @@ const GATE_COPY: Record<
   host_key_unverified: {
     icon: 'shield',
     title: 'Waiting for the router to report its SSH host key',
-    body: 'The console only dials a router whose own SSH host key is known. Agent 1.6 and newer report it on every heartbeat, so this clears on its next one, about a minute. If it stays here, update the router agent to 1.6 or newer.',
+    body: 'The console only dials a router whose own SSH host key is known. Agent 1.7 and newer report it on every heartbeat, so this clears on its next one, about a minute. If it stays here, update the router agent to 1.7 or newer.',
   },
   offline: {
     icon: 'wifi-off',

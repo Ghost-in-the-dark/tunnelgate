@@ -1240,11 +1240,11 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     tmp, env = installed["tmp"], installed["env"]
     env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.7")
+    bundle = _test_bundle("1.8")
     panel.bundle = bundle
     _advertise(
         panel,
-        "1.7",
+        "1.8",
         hashlib.sha256(bundle).hexdigest(),
         agent_signing.keypair_sign(installed["signing_key"], bundle),
     )
@@ -1252,7 +1252,7 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uci_options(config)["client_version"] == "1.7"
+    assert uci_options(config)["client_version"] == "1.8"
     assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
     assert "tunnel not restarted" in result.stderr
     assert any(c["path"].endswith("/agent-update") for c in panel.calls)
@@ -1269,16 +1269,16 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     tmp, env = installed["tmp"], installed["env"]
     env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.7")
+    bundle = _test_bundle("1.8")
     panel.bundle = bundle
-    _advertise(panel, "1.7", "0" * 64, agent_signing.keypair_sign(installed["signing_key"], bundle))
+    _advertise(panel, "1.8", "0" * 64, agent_signing.keypair_sign(installed["signing_key"], bundle))
     stale = tmp / "usr/bin/tunnelgate-uninstall"
     stale.write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "checksum mismatch" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.6"
+    assert uci_options(config)["client_version"] == "1.7"
 
 
 @needs_sshd
@@ -1294,12 +1294,12 @@ def test_heartbeat_rejects_a_bundle_signed_by_another_key(installed) -> None:
     tmp, env = installed["tmp"], installed["env"]
     env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.7")
+    bundle = _test_bundle("1.8")
     panel.bundle = bundle
     attacker = agent_signing.generate_keypair()
     _advertise(
         panel,
-        "1.7",
+        "1.8",
         hashlib.sha256(bundle).hexdigest(),
         agent_signing.keypair_sign(attacker, bundle),
     )
@@ -1309,7 +1309,7 @@ def test_heartbeat_rejects_a_bundle_signed_by_another_key(installed) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "does not match the pinned agent key" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.6"
+    assert uci_options(config)["client_version"] == "1.7"
 
 
 @needs_sshd
@@ -1319,18 +1319,18 @@ def test_heartbeat_rejects_an_unsigned_bundle(installed) -> None:
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.7")
+    bundle = _test_bundle("1.8")
     panel.bundle = bundle
     import hashlib
 
-    _advertise(panel, "1.7", hashlib.sha256(bundle).hexdigest(), None)
+    _advertise(panel, "1.8", hashlib.sha256(bundle).hexdigest(), None)
     stale = tmp / "usr/bin/tunnelgate-uninstall"
     stale.write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "did not sign the bundle" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.6"
+    assert uci_options(config)["client_version"] == "1.7"
 
 
 @needs_sshd
@@ -1346,11 +1346,11 @@ def test_heartbeat_refuses_to_update_without_a_signature_verifier(installed) -> 
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.7")
+    bundle = _test_bundle("1.8")
     panel.bundle = bundle
     _advertise(
         panel,
-        "1.7",
+        "1.8",
         hashlib.sha256(bundle).hexdigest(),
         agent_signing.keypair_sign(installed["signing_key"], bundle),
     )
@@ -1360,7 +1360,7 @@ def test_heartbeat_refuses_to_update_without_a_signature_verifier(installed) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "usign is not installed" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.6"
+    assert uci_options(config)["client_version"] == "1.7"
 
 
 # ---------------------------------------------------------------------------------------
@@ -3159,8 +3159,13 @@ def test_the_console_key_path_prefers_the_routers_own_configuration() -> None:
     assert uci_at < fallback_at or "reg_keys_path" in text[: fallback_at + 400]
 
 
+_HOST_KEY_BLOB = "dGVzdC1rZXktMQ=="  # sha256 1255558d... (has NUL and high bytes)
+_HOST_KEY_SHA256 = "SHA256:ElVVjfWGrieQB//6J+wXRR0VB/esVEKt2f+8Bw+fYjs"
+
+
 @pytest.mark.skipif(DASH is None, reason="needs dash")
-def test_the_host_key_fingerprint_is_read_with_dropbearkey(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_host_key_fingerprint_is_read_with_dropbearkey(tmp_path: Path, shell: str) -> None:
     """OpenWrt dropbear host keys are not OpenSSH files: ssh-keygen refuses them.
 
     Measured on stock OpenWrt routers: `ssh-keygen -lf
@@ -3178,7 +3183,7 @@ def test_the_host_key_fingerprint_is_read_with_dropbearkey(tmp_path: Path) -> No
     fake.write_text(
         "#!/bin/sh\n"
         'echo "Public key portion is:"\n'
-        'echo "ssh-ed25519 AAAAfake root@OpenWrt"\n'
+        f'echo "ssh-ed25519 {_HOST_KEY_BLOB} root@OpenWrt"\n'
         'echo "Fingerprint: SHA256:dropbearFingerprintFromDevice="\n'
     )
     fake.chmod(0o755)
@@ -3192,9 +3197,45 @@ def test_the_host_key_fingerprint_is_read_with_dropbearkey(tmp_path: Path) -> No
         + "dropbear_host_key_fingerprint\n"
     )
     env = agent_env(tmp_path, TG_DROPBEAR_DIR=str(hk), PATH=f"{bindir}:/usr/bin:/bin")
-    result = run(shell_argv("dash", script), env=env)
+    result = run(shell_argv(shell, script), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip() == "SHA256:dropbearFingerprintFromDevice="
+    assert result.stdout.strip() == _HOST_KEY_SHA256
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+@pytest.mark.parametrize("shell", SHELLS)
+def test_an_old_dropbear_that_prints_md5_still_yields_a_sha256_fingerprint(
+    tmp_path: Path, shell: str
+) -> None:
+    """OpenWrt 19.07/21.02 ship dropbear < 2022.82, which prints md5, not SHA256.
+
+    The public key line is the same in both, so the SHA256 is computed from its blob; the
+    panel refuses a console while it has no SHA256 fingerprint.
+    """
+    hk = tmp_path / "dropbear"
+    hk.mkdir()
+    (hk / "dropbear_ed25519_host_key").write_bytes(b"dropbear-private-key")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "dropbearkey"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'echo "Public key portion is:"\n'
+        f'echo "ssh-ed25519 {_HOST_KEY_BLOB} root@OpenWrt"\n'
+        'echo "Fingerprint: md5 01:02:03:04:05:06:07:08:09:0a:0b:0c:0d:0e:0f:10"\n'
+    )
+    fake.chmod(0o755)
+    script = tmp_path / "probe.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        + _function_body(HEARTBEAT, "dropbear_host_key_fingerprint")
+        + "\n"
+        + "dropbear_host_key_fingerprint\n"
+    )
+    env = agent_env(tmp_path, TG_DROPBEAR_DIR=str(hk), PATH=f"{bindir}:/usr/bin:/bin")
+    result = run(shell_argv(shell, script), env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == _HOST_KEY_SHA256
 
 
 @pytest.mark.skipif(DASH is None, reason="needs dash")

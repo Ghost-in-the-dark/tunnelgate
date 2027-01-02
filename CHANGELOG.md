@@ -8,6 +8,24 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.12.1] - 2027-01-02
+
+### Fixed
+
+- **Router agent 1.7 reports the console host key on OpenWrt 19.07 and 21.02.** Those releases
+  ship dropbear older than 2022.82, so `dropbearkey -y` prints only an MD5 fingerprint line and
+  agent 1.6 sent no `console_host_key_fingerprint`; every console open was refused with
+  `409 console_host_key_unverified`. The agent now computes the SHA-256 fingerprint from the
+  public key line itself (`base64 -d` of the blob, `sha256sum`, raw hex to bytes through
+  `awk printf "%c"` under the C locale) and keeps the dropbearkey and ssh-keygen paths as
+  fallbacks.
+
+### Changed
+
+- **The router agent is at `CLIENT_VERSION` 1.7.** Agents 1.1 and newer pick it up on their
+  next heartbeat; no reinstall is needed. Routers on 1.6 that run OpenWrt 22.03 or newer are
+  unaffected.
+
 ## [1.12.0] - 2027-01-02
 
 Security release for the findings left after 1.11.5-r1, including a critical fix to the router

@@ -666,7 +666,7 @@ case "$ADDR" in
     "127.0.0.1" | "::1" | "0.0.0.0" | "::" | "") ;;
     *) TRUSTED="127.0.0.1,::1,$(printf %s "$ADDR" | tr -d '[]')" ;;
 esac
-exec ... uvicorn app.main:app --host "..." --proxy-headers --forwarded-allow-ips "$TRUSTED"
+exec ... uvicorn app.main:app --host "..." --proxy-headers --forwarded-allow-ips "$TRUSTED" --ws-per-message-deflate False
 ```
 
 The brackets are stripped because uvicorn splits the flag on commas and matches addresses

@@ -30,6 +30,7 @@ import type {
   CreateUserInput,
   InstallScript,
   PanelConfig,
+  PanelSession,
   LoginResult,
   MfaStatus,
   PasskeyOptions,
@@ -262,6 +263,15 @@ export const api = {
   remember: (remember: boolean) =>
     request<Session>('/api/auth/remember', { method: 'POST', body: { remember } }),
 
+  sessions: (signal?: AbortSignal) =>
+    request<PanelSession[]>('/api/auth/sessions', { signal }),
+
+  revokeSession: (id: string) =>
+    request<void>(`/api/auth/sessions/${id}`, { method: 'DELETE' }),
+
+  revokeOtherSessions: () =>
+    request<void>('/api/auth/sessions/revoke-others', { method: 'POST' }),
+
   changePassword: (currentPassword: string, newPassword: string) =>
     request<void>('/api/auth/password', {
       method: 'POST',
@@ -354,8 +364,11 @@ export const api = {
   pinVerify: (pin: string) =>
     request<PinStatus>('/api/auth/pin/verify', { method: 'POST', body: { pin } }),
 
-  pinChange: (password: string, pin: string) =>
-    request<PinStatus>('/api/auth/pin/change', { method: 'POST', body: { password, pin } }),
+  pinChange: (pin: string, proof: { password?: string; oldPin?: string }) =>
+    request<PinStatus>('/api/auth/pin/change', {
+      method: 'POST',
+      body: { pin, password: proof.password, old_pin: proof.oldPin },
+    }),
 
   registerPasskeyOptions: (password: string) =>
     request<PasskeyOptions>('/api/auth/mfa/passkeys/register/options', {

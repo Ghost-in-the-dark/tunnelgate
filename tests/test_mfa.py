@@ -255,6 +255,63 @@ def test_an_enrolment_challenge_is_not_a_login_challenge(client):
     assert "tg_session" not in client.cookies
 
 
+def test_an_enrolment_token_is_not_a_panel_session(client):
+    """The enrolment challenge is a credential for the enrol endpoints only.
+
+    Presenting it as the session cookie (or on a route that is not an enrol endpoint) must
+    not authenticate anything: it is a one-purpose challenge row, never a PanelSession.
+    """
+    r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("mfa_enrolment_required") is True
+    token = body["challenge_token"]
+    assert "tg_session" not in client.cookies
+
+    # Use the token as the panel session cookie on every session-guarded route.
+    client.cookies.set("tg_session", token)
+    for method, path, payload in (
+        ("GET", "/api/auth/me", None),
+        ("GET", "/api/auth/pin", None),
+        ("GET", "/api/auth/mfa", None),
+        ("GET", "/api/v1/routers", None),
+        ("POST", "/api/v1/routers", {"name": "not-allowed"}),
+    ):
+        r = client.request(method, path, json=payload)
+        assert r.status_code == 401, (
+            f"{method} {path} accepted the enrolment token: {r.status_code} {r.text}"
+        )
+    client.cookies.clear()
+
+    # The only place the token is accepted is the enrolment endpoint itself.
+    r = client.post(
+        "/api/auth/mfa/enrol/totp/setup",
+        json={"challenge_token": token, "password": ADMIN_PASSWORD},
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_a_login_challenge_is_not_a_panel_session(admin_client):
+    """A second-factor challenge (purpose login) is equally not a session cookie."""
+    _enable_totp(admin_client)
+    admin_client.post("/api/auth/logout")
+    r = admin_client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("mfa_required") is True
+    token = body["challenge_token"]
+    admin_client.cookies.set("tg_session", token)
+    for path in ("/api/auth/me", "/api/auth/pin", "/api/auth/mfa", "/api/v1/routers"):
+        r = admin_client.get(path)
+        assert r.status_code == 401, f"GET {path} accepted the login challenge: {r.status_code}"
+    admin_client.cookies.clear()
+    r = admin_client.post(
+        "/api/auth/mfa/verify/totp", json={"challenge_token": token, "code": "000000"}
+    )
+    assert r.status_code in (401, 403)
+    assert r.json()["error"]["code"] == "mfa_failed"
+
+
 def test_totp_rejects_wrong_and_replayed_code(admin_client):
     secret, _ = _enable_totp(admin_client)
     admin_client.post("/api/auth/logout")

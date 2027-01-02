@@ -33,8 +33,8 @@ directory, installs the panel and removes that directory afterwards. Using the t
 `main` pins a version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.11.5/scripts/quick-install.sh \
-  | sudo sh -s -- --host gate.example.com --ref v1.11.5
+curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/v1.11.5-r1/scripts/quick-install.sh \
+  | sudo sh -s -- --host gate.example.com --ref v1.11.5-r1
 ```
 
 Piping a shell script to `sh` is only reasonable when you can read it first, so the script
@@ -807,14 +807,19 @@ Two consequences for an install:
   predate the hand-off - that is the symptom to look for if "Open LuCI" starts bouncing through
   `/login` again. The newer `luci auto-login` check warns when the pair is missing: routers
   whose agent reported an rpcd LuCI session would still ask for a LuCI password.
-* **Routers self-update their agent from 1.1 onward.** The panel ships a checksummed agent
-  bundle and advertises it in the heartbeat response's `desired.agent_update` while a router
-  reports an older `client_version`; the agent verifies it, replaces its own scripts and bumps
-  `tunnelgate.main.client_version` without restarting the tunnel (see
-  `docs/INSTALL_ROUTER.md`). Agents older than 1.1 - including any router that predates
-  passwordless LuCI - do not understand `desired.agent_update` and still need one installer
-  re-run or key rotation to join the self-updating fleet. OpenWrt 18.06 agents cannot
-  heartbeat or self-update (`uclient-fetch` has no `--post-file`).
+* **Routers self-update their agent from 1.1 onward.** The panel ships a signed agent bundle
+  (usign Ed25519) and advertises it in the heartbeat response's `desired.agent_update`
+  (`version`, `url`, `sha256`, `signature`) while a router reports an older `client_version`;
+  the agent verifies the signature against the `agent_pubkey` pinned at install time, verifies
+  the archive, replaces its own scripts and bumps `tunnelgate.main.client_version` without
+  restarting the tunnel (see `docs/INSTALL_ROUTER.md`). The signing key lives in
+  `<data_dir>/agent-signing.key` (0600), is generated on first use, and must be backed up with
+  the database; back up `<data_dir>/agent-signing.pub` too or re-run the installer on routers
+  if the key is lost. Agents older than 1.1 - including any router that predates passwordless
+  LuCI - do not understand `desired.agent_update` and still need one installer re-run or key
+  rotation to join the self-updating fleet; agents from before agent 1.5 (no `agent_pubkey` in
+  UCI) refuse an unsigned update and are fixed by one installer re-run. OpenWrt 18.06 agents
+  cannot heartbeat or self-update (`uclient-fetch` has no `--post-file`).
 * **Nothing needs `TUNNELGATE_COOKIE_DOMAIN`.** If a router login appears to work only with the
   domain cookie set, the config is stale, not the setting wrong.
 
@@ -1085,7 +1090,8 @@ TUNNELGATE_PANEL_BIND_ADDRESS=10.20.30.41
 # the shipped ExecStart, unchanged - widen only the forwarded-allow-ips list here
 ExecStart=/bin/sh -c 'exec /opt/tunnelgate/.venv/bin/uvicorn app.main:app \
   --host "${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}" --port 8080 \
-  --proxy-headers --forwarded-allow-ips 127.0.0.1,10.20.30.40'
+  --proxy-headers --forwarded-allow-ips 127.0.0.1,10.20.30.40 \
+  --ws-per-message-deflate False'
 ```
 
 This setting moves the panel socket only. The tunnel listeners answer to
@@ -1367,7 +1373,7 @@ One command, on the panel host:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ghost-in-the-dark/tunnelgate/main/scripts/update.sh \
-  | sudo sh -s -- --ref v1.11.5
+  | sudo sh -s -- --ref v1.11.5-r1
 ```
 
 Drop `--ref` to take the latest GitHub release. `--check-only` prints the installed and the
@@ -1404,7 +1410,7 @@ stale (it is reconciled on startup).
 
 ```bash
 cd /opt/tunnelgate
-git fetch --tags && git checkout v1.11.5
+git fetch --tags && git checkout v1.11.5-r1
 .venv/bin/pip install -r requirements.txt
 (cd web && npm ci && npm run build)   # required: web/dist is not in the repo
 .venv/bin/python -m app.cli check-schema

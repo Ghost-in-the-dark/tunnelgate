@@ -27,7 +27,7 @@ EnvironmentFile=/etc/tunnelgate.env
 # 127.0.0.1 unless TUNNELGATE_PANEL_BIND_ADDRESS (or the deprecated
 # TUNNELGATE_BIND_ADDRESS) actually names an address. The tunnel-side listener
 # is a separate setting: it never moves the panel.
-ExecStart=/bin/sh -c 'ADDR="${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}"; TRUSTED="127.0.0.1,::1"; case "$ADDR" in "127.0.0.1"|"::1"|"0.0.0.0"|"::"|"") ;; *) TRUSTED="127.0.0.1,::1,$(printf %s "$ADDR" | tr -d "[]")" ;; esac; exec /opt/tunnelgate/.venv/bin/uvicorn app.main:app --host "${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}" --port 8080 --proxy-headers --forwarded-allow-ips "$TRUSTED"'
+ExecStart=/bin/sh -c 'ADDR="${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}"; TRUSTED="127.0.0.1,::1"; case "$ADDR" in "127.0.0.1"|"::1"|"0.0.0.0"|"::"|"") ;; *) TRUSTED="127.0.0.1,::1,$(printf %s "$ADDR" | tr -d "[]")" ;; esac; exec /opt/tunnelgate/.venv/bin/uvicorn app.main:app --host "${TUNNELGATE_PANEL_BIND_ADDRESS:-${TUNNELGATE_BIND_ADDRESS:-127.0.0.1}}" --port 8080 --proxy-headers --forwarded-allow-ips "$TRUSTED" --ws-per-message-deflate False'
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2s

@@ -38,6 +38,12 @@ def get_session_optional(request: Request, db: DbSession) -> PanelSession | None
     ).scalar_one_or_none()
     if sess is None or sess.revoked_at is not None or sess.expires_at <= utcnow():
         return None
+    # Touch the row so the Settings session list shows when each device was last seen.
+    # GETs inside one second share the same timestamp; that is enough for an inventory.
+    now = utcnow()
+    if sess.last_used_at is None or (now - sess.last_used_at).total_seconds() >= 1:
+        sess.last_used_at = now
+        db.commit()
     return sess
 
 

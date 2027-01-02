@@ -27,6 +27,7 @@ from ..schemas import (
     LoginRequest,
     MfaEnrolRequiredOut,
     MfaRequiredOut,
+    PanelSessionOut,
     RememberIn,
     SessionOut,
     UserOut,
@@ -48,7 +49,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 # A throwaway scrypt hash, generated once at import, used only to keep the failed-login path
-# flat. Returning early on "no such user" would skip a full scrypt (~85 ms) while an existing
+# flat. Returning early on "no such user" would skip a full scrypt (~230 ms) while an existing
 # account with a wrong password pays for one, so the response time itself says whether the
 # username exists. Verifying against this dummy costs exactly the same.
 DUMMY_PASSWORD_HASH = hash_password(new_token())
@@ -368,6 +369,13 @@ async def remember(
     minutes = int(
         settings.remember_session_ttl_minutes if payload.remember else settings.session_ttl_minutes
     )
+    # Rotate the bearer on every change of the session lifetime: the token in the old cookie
+    # dies with the old hash, so a copied cookie cannot ride the ten-day remembered session.
+    # The CSRF token is rotated with it for the same reason.
+    plaintext = new_token()
+    csrf_token = new_token(24)
+    session.token_hash = hash_token(plaintext)
+    session.csrf_token = csrf_token
     session.expires_at = utcnow() + timedelta(minutes=minutes)
     audit_record(
         db,
@@ -375,18 +383,121 @@ async def remember(
         actor=user,
         ip=client_ip(request),
         user_agent=request.headers.get("user-agent"),
-        detail={"remember": payload.remember, "minutes": minutes},
+        detail={"remember": payload.remember, "minutes": minutes, "rotated": True},
     )
     db.commit()
-    token = request.cookies.get(settings.cookie_name)
-    if token:
-        _set_cookie(response, token, settings, request, ttl_minutes=minutes)
-    _set_csrf_cookie(response, session.csrf_token, settings, request, ttl_minutes=minutes)
+    _set_cookie(response, plaintext, settings, request, ttl_minutes=minutes)
+    _set_csrf_cookie(response, csrf_token, settings, request, ttl_minutes=minutes)
     return SessionOut(
         user=UserOut.model_validate(user),
         expires_at=iso(session.expires_at),
         remember_ttl_minutes=int(settings.remember_session_ttl_minutes),
     )
+
+
+@router.get("/sessions", response_model=list[PanelSessionOut])
+async def list_sessions(
+    session: CurrentSession,
+    user: CurrentUser,
+    db: DbSession,
+) -> list[PanelSessionOut]:
+    """Every live panel session of this account, the calling one marked current."""
+    now = utcnow()
+    rows = (
+        db.execute(
+            select(PanelSession)
+            .where(
+                PanelSession.user_id == user.id,
+                PanelSession.revoked_at.is_(None),
+                PanelSession.expires_at > now,
+            )
+            .order_by(PanelSession.last_used_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        PanelSessionOut(
+            id=row.id,
+            current=row.id == session.id,
+            ip=row.ip,
+            user_agent=row.user_agent,
+            created_at=iso(row.created_at),
+            last_used_at=iso(row.last_used_at),
+            expires_at=iso(row.expires_at),
+        )
+        for row in rows
+    ]
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+async def revoke_session(
+    session_id: str,
+    request: Request,
+    response: Response,
+    session: CurrentSession,
+    user: CurrentUser,
+    db: DbSession,
+    _csrf: Annotated[None, CsrfGuard],
+    settings: SettingsDep,
+) -> Response:
+    """Revoke one of this account's own sessions (sign out another device)."""
+    row = db.get(PanelSession, session_id)
+    if row is None or row.user_id != user.id:
+        raise ApiError(404, "not_found", "Session not found")
+    if row.id == session.id:
+        raise ApiError(409, "current_session", "Use sign out to end the current session")
+    if row.revoked_at is None:
+        row.revoked_at = utcnow()
+        audit_record(
+            db,
+            "auth.session_revoked",
+            actor=user,
+            ip=client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+            detail={"session_id": row.id},
+        )
+    db.commit()
+    response.status_code = 204
+    return response
+
+
+@router.post("/sessions/revoke-others", status_code=204)
+async def revoke_other_sessions(
+    request: Request,
+    response: Response,
+    session: CurrentSession,
+    user: CurrentUser,
+    db: DbSession,
+    _csrf: Annotated[None, CsrfGuard],
+) -> Response:
+    """Sign out every other panel session of this account, keeping the current one."""
+    now = utcnow()
+    rows = (
+        db.execute(
+            select(PanelSession).where(
+                PanelSession.user_id == user.id,
+                PanelSession.id != session.id,
+                PanelSession.revoked_at.is_(None),
+                PanelSession.expires_at > now,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        row.revoked_at = now
+    audit_record(
+        db,
+        "auth.sessions_revoked",
+        actor=user,
+        ip=client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        detail={"count": len(rows)},
+    )
+    db.commit()
+    response.status_code = 204
+    return response
 
 
 @router.post("/password", status_code=204)

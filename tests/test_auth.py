@@ -315,6 +315,8 @@ def test_remember_false_returns_the_session_to_the_default_ttl(admin_client, set
     from app.models import PanelSession
 
     assert admin_client.post("/api/auth/remember", json={"remember": True}).status_code == 200
+    # Remember rotates the CSRF token with the bearer; the next call carries the new value.
+    admin_client.headers[settings.csrf_header] = admin_client.cookies[settings.csrf_cookie_name]
     r = admin_client.post("/api/auth/remember", json={"remember": False})
     assert r.status_code == 200, r.text
     row = (

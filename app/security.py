@@ -1,8 +1,9 @@
 """Password hashing, opaque tokens, ed25519 key material and login rate limiting.
 
 Design notes:
-* Passwords: stdlib scrypt (n=2**14, r=8, p=1) encoded as scrypt$n$r$p$salt$hash.
-  No external dependency, constant-time verification, format is self-describing.
+* Passwords: stdlib scrypt (n=2**16, r=8, p=1, 64 MiB working memory) encoded as
+  scrypt$n$r$p$salt$hash. No external dependency, constant-time verification, the format is
+  self-describing so legacy hashes (n=2**14) still verify.
 * Panel/bootstrap/API tokens: 32 random bytes (256 bit) -> urlsafe base64.
   Only SHA-256 digests are persisted, so a database leak cannot be replayed.
 * Router SSH keys: ed25519 generated on demand; the private half is serialised as an
@@ -31,17 +32,40 @@ from cryptography.hazmat.primitives.serialization import (
 
 from .config import bracket_address
 
-SCRYPT_N = 2**14
+SCRYPT_N = 2**16
 SCRYPT_R = 8
 SCRYPT_P = 1
+# Upper bounds accepted from a stored hash string, so a corrupted row can never ask the
+# process for an absurd amount of memory. Legacy n=2**14 hashes are well inside them.
+SCRYPT_MAX_N = 2**18
+SCRYPT_MAX_R = 32
+SCRYPT_MAX_P = 8
 TOKEN_BYTES = 32
 MIN_PASSWORD_LENGTH = 12
+
+
+def _scrypt_maxmem(n: int, r: int, p: int) -> int:
+    """OpenSSL's memory limit for scrypt: 128*r*(n+p+2) plus headroom.
+
+    hashlib.scrypt defaults to 32 MiB, which rejects n=2**16 outright, so the limit must be
+    passed explicitly. Computed from the parameters so legacy hashes and the current cost both
+    work.
+    """
+    return 128 * r * (n + p + 2) + 1024 * 1024
 
 
 # --------------------------------------------------------------------------- passwords
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode(), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=32)
+    dk = hashlib.scrypt(
+        password.encode(),
+        salt=salt,
+        n=SCRYPT_N,
+        r=SCRYPT_R,
+        p=SCRYPT_P,
+        maxmem=_scrypt_maxmem(SCRYPT_N, SCRYPT_R, SCRYPT_P),
+        dklen=32,
+    )
     salt_b64 = base64.b64encode(salt).decode()
     digest_b64 = base64.b64encode(dk).decode()
     return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt_b64}${digest_b64}"
@@ -51,16 +75,20 @@ def verify_password(password: str, encoded: str | None) -> bool:
     if not encoded:
         return False
     try:
-        scheme, n, r, p, salt_b64, hash_b64 = encoded.split("$")
+        scheme, n_s, r_s, p_s, salt_b64, hash_b64 = encoded.split("$")
         if scheme != "scrypt":
+            return False
+        n, r, p = int(n_s), int(r_s), int(p_s)
+        if not (1 < n <= SCRYPT_MAX_N and 0 < r <= SCRYPT_MAX_R and 0 < p <= SCRYPT_MAX_P):
             return False
         expected = base64.b64decode(hash_b64)
         dk = hashlib.scrypt(
             password.encode(),
             salt=base64.b64decode(salt_b64),
-            n=int(n),
-            r=int(r),
-            p=int(p),
+            n=n,
+            r=r,
+            p=p,
+            maxmem=_scrypt_maxmem(n, r, p),
             dklen=len(expected),
         )
         return hmac.compare_digest(dk, expected)

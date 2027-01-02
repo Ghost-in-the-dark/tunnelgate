@@ -18,7 +18,8 @@
 # it when the password is empty or absent. The token does land in the router shell history; it
 # is single-use and short-lived.
 #
-# The server substitutes two placeholder lines before serving it. They must appear exactly
+# The server substitutes two placeholder lines before serving it (and injects the TG_* values
+# including the agent signing public key in a header block). The markers must appear exactly
 # once each, alone on their line, and are the ONLY channel through which the panel URL and
 # the single-use bootstrap token reach the router (a token in a URL would land in the router's
 # shell history, in wget's argv and in the proxy access log):
@@ -34,6 +35,10 @@
 # certificate). It is the ONLY source of -k / --no-check-certificate in this script: nothing
 # here disables certificate checking globally, and a value that is not exactly "0" verifies.
 #
+# TG_AGENT_PUBKEY: the panel's agent-signing public key (usign Ed25519, base64). It is written
+# to tunnelgate.main.agent_pubkey and from then on pins the key every self-update bundle must
+# be signed with - a compromised panel cannot switch it by advertising a new one.
+#
 # Why the agent does not use autossh: another package on top of a firmware upgrade, and no
 # control over the reconnect policy. procd already supervises processes, so a plain loop with
 # a fixed back-off covers "reconnect forever" and keeps the failures in logread.
@@ -46,7 +51,7 @@ set -u
 # explicitly below, so this default never gets in the way.
 umask 077
 
-CLIENT_VERSION="1.4"
+CLIENT_VERSION="1.5"
 EXCHANGE_PATH="/api/v1/routers/bootstrap/exchange"
 
 # Absolute paths on a real OpenWrt install. Each can be redirected for testing (the test
@@ -88,6 +93,8 @@ HTTP_ERR_FILE=""
 # 1 when this router's fetcher probably cannot check a certificate chain (see
 # tls_stack_cannot_verify). Decided ONCE in main, after the TLS library work.
 TLS_UNVERIFIABLE=0
+# 1 when this installer installed the usign package (--purge removes only what we added).
+USIGN_INSTALLED=0
 
 MODE="install"
 DRY_RUN=0
@@ -184,8 +191,9 @@ TunnelGate router installer.
 
   Requires root. TG_FORCE=1 skips the OpenWrt check (development/testing only).
 
-  The two placeholder lines near the top are substituted by the server. If you saved this
-  script and re-run it later that is fine: the substitution is already baked in.
+  The two placeholder lines near the top are substituted by the server, together with the
+  injected TG_* values (including TG_AGENT_PUBKEY, the agent signing public key). If you
+  saved this script and re-run it later that is fine: the substitution is already baked in.
 USAGE
 }
 
@@ -518,6 +526,43 @@ ensure_tls_lib() {
     esac
     if needs_tls_lib; then
         err "wget on this router still has no TLS support, so ${TG_PANEL_URL:-the panel} cannot be reached over https: install one of the libustream-*ssl packages (opkg install libustream-wolfssl, which is libustream-wolfssl20150806 on 19.07) and re-run. Alternatively set the panel agent endpoint to http"
+    fi
+}
+
+# usign: verifies the Ed25519 signature on every agent self-update bundle. Stock OpenWrt
+# images from 21.02 on ship it; older images get it from the base feed. An image with neither
+# usign nor a package manager still runs the tunnel, but the agent refuses to self-update
+# without it (an unsigned bundle is never applied), so this is best-effort with a warning.
+ensure_usign() {
+    if command -v usign >/dev/null 2>&1; then
+        log "usign present (agent update signatures can be verified)"
+        return 0
+    fi
+    _usign_pkg=$(detect_pkg_manager)
+    if [ "$DRY_RUN" = "1" ]; then
+        log "dry-run: usign is missing; would install usign via $_usign_pkg"
+        return 0
+    fi
+    log "usign is missing: installing it so agent updates can be signature-verified"
+    case "$_usign_pkg" in
+    apk)
+        run_cmd apk add --no-cache usign || log "warning: apk could not install usign"
+        ;;
+    opkg)
+        mkdir -p /var/lock /var/run 2>/dev/null || true
+        run_cmd opkg update || log "warning: opkg update failed, trying the install anyway"
+        run_cmd opkg install usign || log "warning: opkg could not install usign"
+        ;;
+    *)
+        log "warning: no apk or opkg found; usign is missing, so agent updates will be refused until it is installed"
+        return 0
+        ;;
+    esac
+    if command -v usign >/dev/null 2>&1; then
+        USIGN_INSTALLED=1
+        log "usign ready"
+    else
+        log "warning: usign is still missing; agent updates will be refused until it is installed"
     fi
 }
 
@@ -1025,9 +1070,10 @@ write_heartbeat_bin() {
 #   * consume the console key registration delivered in the response: when the serial in
 #     UCI is behind the serial shipped by the panel, rewrite the tunnelgate-console line in
 #     /etc/dropbear/authorized_keys, bump the stored serial and report console_installed;
-#   * self-update when the panel advertises a newer agent in desired.agent_update: download a
-#     checksum-verified tar.gz bundle and atomically replace the agent's own scripts, never
-#     restarting the tunnel.
+#   * self-update when the panel advertises a newer agent in desired.agent_update: download the
+#     tar.gz bundle, verify its checksum AND its usign (Ed25519) signature against the public
+#     key pinned in UCI by the installer (agent_pubkey), then atomically replace the agent's own
+#     scripts, never restarting the tunnel.
 #
 # TLS: the panel connection is verified unless tls_verify is exactly "0" (a self-signed panel
 # certificate). Only that option adds -k / --no-check-certificate.
@@ -1042,7 +1088,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.4"
+CLIENT_VERSION="1.5"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -1560,9 +1606,33 @@ send_heartbeat() {
     post "$heartbeat_url" "$api_token" "$TMP_BODY" "$RESPONSE"
 }
 
-# self_update_agent <version> <url> <sha256>
-# Download the deterministic tar.gz bundle the panel advertises, verify the archive checksum
-# and every per-file checksum, then atomically replace this agent's own scripts. The tunnel is
+# verify_bundle_signature <bundle-file> <signature-b64> <pubkey-b64>
+# Check the bundle's usign Ed25519 signature against the public key the installer pinned.
+# Both values are base64 of the usign binary structs (public key 42 bytes,
+# signature 74 bytes); usign(1) reads those two-line files and verifies in one call.
+# Returns 0 when the signature verifies, 1 when it does not, 2 when usign is missing (or the
+# scratch directory cannot be made) - the caller decides whether that is acceptable. Prints nothing.
+verify_bundle_signature() {
+    _vb_file=$1
+    _vb_sig=$2
+    _vb_pub=$3
+    command -v usign >/dev/null 2>&1 || return 2
+    _vb_dir=$(mktemp -d "${TMPDIR:-/tmp}/tunnelgate-usign.$$.XXXXXX" 2>/dev/null) || return 2
+    chmod 0700 "$_vb_dir" 2>/dev/null
+    printf 'untrusted comment: public key\n%s\n' "$_vb_pub" >"$_vb_dir/pub"
+    printf 'untrusted comment: signed by key\n%s\n' "$_vb_sig" >"$_vb_dir/sig"
+    if usign -V -q -m "$_vb_file" -p "$_vb_dir/pub" -x "$_vb_dir/sig" >/dev/null 2>&1; then
+        rm -rf "$_vb_dir" 2>/dev/null
+        return 0
+    fi
+    rm -rf "$_vb_dir" 2>/dev/null
+    return 1
+}
+
+# self_update_agent <version> <url> <sha256> <signature>
+# Download the deterministic tar.gz bundle the panel advertises, verify the archive checksum,
+# the usign signature against the pinned agent_pubkey, and every per-file checksum, then
+# atomically replace this agent's own scripts. The tunnel is
 # deliberately left alone: /usr/bin/ssh-loop is replaced on disk and picked up on the next
 # reconnect, and the procd heartbeat loop re-executes /usr/bin/tunnelgate-heartbeat every 60 s,
 # so an upgrade never drops a live session. Any failure leaves the old files in place.
@@ -1570,6 +1640,7 @@ self_update_agent() {
     _su_version=$1
     _su_url=$2
     _su_sha=$3
+    _su_sig=$4
     if [ "$_su_version" = "$CLIENT_VERSION" ]; then
         return 0
     fi
@@ -1594,6 +1665,25 @@ self_update_agent() {
     _su_actual=$(sha256sum "$_su_work/bundle.tgz" 2>/dev/null | awk '{print $1}')
     if [ "$_su_actual" != "$_su_sha" ]; then
         log "agent update failed: bundle checksum mismatch (expected $_su_sha, got $_su_actual)"
+        return 0
+    fi
+    if [ -z "$_su_sig" ]; then
+        log "agent update failed: the panel did not sign the bundle"
+        return 0
+    fi
+    _su_pub=$(cfg_get agent_pubkey)
+    if [ -z "$_su_pub" ]; then
+        log "agent update failed: no agent_pubkey pinned in UCI (reinstall the agent to pin the signing key)"
+        return 0
+    fi
+    _su_sig_rc=0
+    verify_bundle_signature "$_su_work/bundle.tgz" "$_su_sig" "$_su_pub" || _su_sig_rc=$?
+    if [ "$_su_sig_rc" = "2" ]; then
+        log "agent update failed: bundle signature could not be verified (usign is not installed)"
+        return 0
+    fi
+    if [ "$_su_sig_rc" != "0" ]; then
+        log "agent update failed: bundle signature does not match the pinned agent key"
         return 0
     fi
     if ! tar -tzf "$_su_work/bundle.tgz" >"$_su_work/entries" 2>/dev/null; then
@@ -1891,10 +1981,11 @@ fi
 desired_agent_version=$(json_get desired.agent_update.version "$RESPONSE")
 desired_agent_url=$(json_get desired.agent_update.url "$RESPONSE")
 desired_agent_sha=$(json_get desired.agent_update.sha256 "$RESPONSE")
+desired_agent_sig=$(json_get desired.agent_update.signature "$RESPONSE")
 if [ -n "$desired_agent_version" ] && [ -n "$desired_agent_url" ] && [ -n "$desired_agent_sha" ]; then
     case "$desired_agent_url" in
     http://* | https://*)
-        self_update_agent "$desired_agent_version" "$desired_agent_url" "$desired_agent_sha"
+        self_update_agent "$desired_agent_version" "$desired_agent_url" "$desired_agent_sha" "$desired_agent_sig"
         ;;
     *) log "ignoring desired agent_update URL '$desired_agent_url': not an http(s) URL" ;;
     esac
@@ -2063,8 +2154,8 @@ TunnelGate router agent uninstaller.
 
   Usage: tunnelgate-uninstall [--purge] [--dry-run]
 
-    --purge      also remove openssh-client, openssh-keygen, openssh-client-utils and the
-                 dedicated console user
+    --purge      also remove openssh-client, openssh-keygen, openssh-client-utils, usign (when
+                 this installer added it) and the dedicated console user
     --dry-run    print what would be removed, change nothing
 
   Requires root. Removes the init script, the UCI config, the supervisor scripts, the state
@@ -2195,6 +2286,26 @@ delete_files() {
     rm -f "$SELF_BIN"
 }
 
+delete_usign() {
+    # Only removes usign when THIS installer installed it (installer_usign=1 in UCI), and only
+    # when no other TunnelGate agent still needs it; best effort like delete_package.
+    _installed=$(cfg_get installer_usign)
+    [ "$_installed" = "1" ] || return 0
+    if [ "$DRY_RUN" = "1" ]; then
+        log "dry-run: would remove usign"
+        return 0
+    fi
+    if command -v apk >/dev/null 2>&1; then
+        log "removing usign via apk"
+        apk del usign >/dev/null 2>&1 || log "warning: apk could not remove usign"
+    elif command -v opkg >/dev/null 2>&1; then
+        log "removing usign via opkg"
+        opkg remove usign >/dev/null 2>&1 || log "warning: opkg could not remove usign"
+    else
+        log "no apk or opkg found; leaving usign in place"
+    fi
+}
+
 delete_package() {
     # Best effort, one package at a time: a package that was never installed is not an error,
     # and a failed removal is logged instead of aborting the purge halfway through.
@@ -2224,6 +2335,9 @@ main() {
     stop_service
     delete_console_key
     delete_console_user
+    if [ "$PURGE" = "1" ]; then
+        delete_usign
+    fi
     delete_files
     if [ "$PURGE" = "1" ]; then
         delete_package
@@ -2812,6 +2926,9 @@ write_config() {
     # Persisted so the heartbeat keeps the same policy once this installer exits, and so the
     # operator can flip it later with 'uci set tunnelgate.main.tls_verify=0' + a restart.
     _tls_verify=$TLS_VERIFY
+    # Pinned at install time. The agent requires every self-update bundle to be signed with
+    # the matching private key; the panel can never replace this value through the heartbeat.
+    _agent_pubkey=${TG_AGENT_PUBKEY:-}
 
     if [ "$DRY_RUN" = "1" ]; then
         log "dry-run: would write $CONFIG (panel $_ssh_host:$_ssh_port, tunnel port $_remote_port, console enabled=$_console_enabled)"
@@ -2846,6 +2963,8 @@ config tunnelgate 'main'
 	option console_user_created '$CONSOLE_USER_CREATED'
 	option console_serial '0'
 	option tls_verify '$_tls_verify'
+	option agent_pubkey '$(uci_quote_raw "$_agent_pubkey")'
+	option installer_usign '$USIGN_INSTALLED'
 EOF_UCI
     chmod 0600 "$CONFIG"
     log "configuration written to $CONFIG (0600: it holds the API token)"
@@ -3066,6 +3185,10 @@ do_uninstall() {
             log "keeping console user $_console_user: the installer did not create it"
             _console_user=""
         fi
+        _usign_installed=""
+        if [ -f "$CONFIG" ] && command -v uci >/dev/null 2>&1; then
+            _usign_installed=$(uci -q get tunnelgate.main.installer_usign 2>/dev/null)
+        fi
         case "$_console_user" in
         "" | root) ;;
         *)
@@ -3093,12 +3216,20 @@ do_uninstall() {
                 log "removing $_pkg via apk"
                 apk del "$_pkg" >/dev/null 2>&1 || log "warning: apk could not remove $_pkg"
             done
+            if [ "$_usign_installed" = "1" ]; then
+                log "removing usign via apk"
+                apk del usign >/dev/null 2>&1 || log "warning: apk could not remove usign"
+            fi
             ;;
         opkg)
             for _pkg in $OPENSSH_PKGS; do
                 log "removing $_pkg via opkg"
                 opkg remove "$_pkg" >/dev/null 2>&1 || log "warning: opkg could not remove $_pkg"
             done
+            if [ "$_usign_installed" = "1" ]; then
+                log "removing usign via opkg"
+                opkg remove usign >/dev/null 2>&1 || log "warning: opkg could not remove usign"
+            fi
             ;;
         esac
     fi
@@ -3147,11 +3278,13 @@ main() {
     if [ "$DRY_RUN" = "1" ]; then
         log "dry-run: would check/install the OpenSSH client"
         log "dry-run: would check/install a libustream TLS package when https needs one"
+        log "dry-run: would check/install usign for signed agent updates"
     else
         ensure_openssh
         # After the OpenSSH work and before the exchange: on 19.07 the exchange itself is the
         # first https request this router makes, and it fails with a message about uclient-fetch.
         ensure_tls_lib
+        ensure_usign
         # Decide ONCE whether this router could actually verify a certificate chain. Only https
         # presents a certificate at all, so http never counts as "unverifiable".
         TLS_UNVERIFIABLE=0

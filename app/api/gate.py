@@ -196,7 +196,14 @@ async def auth_request(
     # so long-lived LuCI pages do not break sixty seconds after the hand-off.
     if (
         pin_requirement(
-            db, user, require_recent=not via_router_cookie, reuse_seconds=settings.pin_reuse_seconds
+            db,
+            user,
+            require_recent=not via_router_cookie,
+            reuse_seconds=settings.pin_reuse_seconds,
+            # The reuse window is per panel session: only the session that entered the PIN
+            # keeps it open. The router-cookie path has no panel session of its own (it was
+            # minted after a verified PIN anyway) and passes session_id=None.
+            session_id=session.id if session is not None else None,
         )
         is not None
     ):

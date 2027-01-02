@@ -59,11 +59,12 @@ token in a URL would land it in the nginx access log, the shell history and `ps`
 the same substitution on the shipped file, so a broken marker breaks tests, not a router.
 
 Those two markers are what the file itself needs. The **served** file additionally carries
-`TG_OS_TYPE` and `TG_TLS_VERIFY`, which `render_install_script` injects above the body - four
-assignments in total, of which only the URL and the token are required (the other two have safe
-defaults: linux, verify). Anything that renders this script must keep the sentinel within
-`SELF_SCAN_LINES` lines of the top; see the regression tests that render through
-`bootstrap.render_install_script` rather than through `stage_installer`.
+`TG_OS_TYPE`, `TG_TLS_VERIFY` and `TG_AGENT_PUBKEY`, which `render_install_script` injects above
+the body - five assignments in total, of which only the URL and the token are required (the
+other three have safe defaults: linux, verify, and the panel's public agent-signing key).
+Anything that renders this script must keep the sentinel within `SELF_SCAN_LINES` lines of the
+top; see the regression tests that render through `bootstrap.render_install_script` rather than
+through `stage_installer`.
 
 ## Every path is overridable
 
@@ -82,6 +83,7 @@ in a temp tree during tests:
 | `TG_SKIP_SERVICE` | `0` (set `1` to skip every init-system call) |
 | `TG_FORCE` | `0` (set `1` to skip the OpenWrt check) |
 | `TG_TLS_VERIFY` | injected by the panel; falls back to `uci get tunnelgate.main.tls_verify` |
+| `TG_AGENT_PUBKEY` | injected by the panel; pinned as `tunnelgate.main.agent_pubkey`, the key self-update bundles must be signed with |
 | `TG_TLS_WARN_FILE` | `/tmp/.tunnelgate-tls-warning` (once-per-boot warning sentinel) |
 | `TG_TLS_CAP_WARN_FILE` | `/tmp/.tunnelgate-tls-capability-warning` (same, for "cannot verify") |
 | `TG_TLS_LIB_DIRS` | `/lib /usr/lib` (where libustream is looked for) |
@@ -312,16 +314,29 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 
 ### Self-update (agent 1.1+)
 
-`agent/install.sh` defines `CLIENT_VERSION` (currently `1.4`); the heartbeat reports it on
+`agent/install.sh` defines `CLIENT_VERSION` (currently `1.5`); the heartbeat reports it on
 every loop. When the panel ships a newer agent it adds `desired.agent_update` (`version`,
-`url`, `sha256`) to the heartbeat response. The heartbeat then downloads a deterministic
-tar.gz from `POST /api/v1/routers/{id}/agent-update` (same API token, JSON body), checks the
-archive checksum, that every archive member is one of the seven expected names, that
-`VERSION` matches the advertised version, and `sha256sum -c SHA256SUMS`, then atomically
-replaces `json.sh`, `ssh-loop`, `tunnelgate-uninstall`, `tunnelgate.init` and last
-`tunnelgate-heartbeat`, and sets `tunnelgate.main.client_version`. No service restart: the
-running ssh loop keeps its tunnel, and the procd heartbeat loop re-executes the new script on
-its next 60 s tick. Any failure leaves the old agent in place and logs `agent update ...`.
+`url`, `sha256`, `signature`) to the heartbeat response. The heartbeat then downloads a
+deterministic tar.gz from `POST /api/v1/routers/{id}/agent-update` (same API token, JSON body),
+verifies the Ed25519 **signature** against the `agent_pubkey` pinned at install time
+(`usign -V -q -m bundle -p pub -x sig`, key and signature written to a temporary directory in
+usign's two-line format), checks the archive checksum, that every archive member is one of the
+seven expected names, that `VERSION` matches the advertised version, and `sha256sum -c
+SHA256SUMS`, then atomically replaces `json.sh`, `ssh-loop`, `tunnelgate-uninstall`,
+`tunnelgate.init` and last `tunnelgate-heartbeat`, and sets `tunnelgate.main.client_version`.
+No service restart: the running ssh loop keeps its tunnel, and the procd heartbeat loop
+re-executes the new script on its next 60 s tick. Any failure leaves the old agent in place and
+logs `agent update ...`.
+
+The signature is the point where a compromised panel stops being enough to push a bundle:
+`desired.agent_update.sha256` comes from the same panel, so on its own a checksum only proves
+the bytes match what the panel believes it shipped. The signing secret lives in the panel's
+`<data_dir>/agent-signing.key` (0600) and is generated on first use; the public half is
+injected into every install script as `TG_AGENT_PUBKEY` and pinned in UCI. An agent with no
+pinned `agent_pubkey` (installed before this change) refuses an unsigned bundle with `no
+agent_pubkey pinned in UCI`; an agent without `usign` logs `usign is not installed`. The
+installer installs `usign` best effort (`apk add usign` / `opkg install usign`) and records
+the fact in `tunnelgate.main.installer_usign` for `--purge`.
 OpenWrt 18.06 cannot heartbeat (uclient-fetch has no `--post-file`), so it cannot self-update
 either; the agent also requires busybox `tar`, `gzip` and `sha256sum`.
 

@@ -34,7 +34,7 @@ from ..models import (
     RouterLuciSession,
 )
 from ..schemas import HeartbeatIn, HeartbeatOut, iso
-from ..services import agent_bundle, agent_endpoint
+from ..services import agent_bundle, agent_endpoint, agent_signing
 from ..services import keys as keys_service
 from .bootstrap import (
     json_object,
@@ -192,13 +192,22 @@ async def heartbeat(
         # agent verifies both the archive checksum and every file checksum before replacing
         # its own scripts, and never restarts the tunnel - see app/services/agent_bundle.py.
         try:
+            bundle = agent_bundle.build_agent_bundle()
+            # Signed with the deployment key whose public half was pinned into the router at
+            # install time (TG_AGENT_PUBKEY -> tunnelgate.main.agent_pubkey). The router
+            # verifies this signature before touching any file, so a compromised panel cannot
+            # smuggle in a bundle that merely matches the sha256 it also supplied.
+            signature = agent_signing.sign(bundle.data, settings)
             desired["agent_update"] = {
                 "version": shipped,
                 "url": f"{agent_endpoint.agent_url(db, settings)}/api/v1/routers/{item.id}/agent-update",
-                "sha256": agent_bundle.build_agent_bundle().sha256,
+                "sha256": bundle.sha256,
+                "signature": signature,
             }
         except agent_bundle.AgentBundleError:
             log.warning("agent bundle is unavailable; not advertising an update")
+        except agent_signing.AgentSigningError:
+            log.warning("agent signing key is unavailable; not advertising an update")
 
     _store_luci_session(db, item, data.get("luci_session"))
 

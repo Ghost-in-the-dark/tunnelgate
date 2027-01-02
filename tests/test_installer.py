@@ -84,13 +84,16 @@ def wait_for_port(port: int, timeout: float = 15.0) -> bool:
     return False
 
 
-def stage_installer(dest: Path, panel_url: str, token: str) -> Path:
-    """Do what the panel does: substitute the two marker lines. Asserts that contract first."""
+def stage_installer(dest: Path, panel_url: str, token: str, agent_pubkey: str = "") -> Path:
+    """Do what the panel does: substitute the marker lines. Asserts that contract first."""
     src = INSTALL.read_text()
     assert src.count("#@@PANEL_URL_LINE@@") == 1, "the panel URL marker must appear exactly once"
     assert src.count("#@@BOOTSTRAP_TOKEN_LINE@@") == 1, "the token marker must appear exactly once"
     src = src.replace("#@@PANEL_URL_LINE@@", f'TG_PANEL_URL="{panel_url}"')
-    src = src.replace("#@@BOOTSTRAP_TOKEN_LINE@@", f'TG_BOOTSTRAP_TOKEN="{token}"')
+    injected = f'TG_BOOTSTRAP_TOKEN="{token}"'
+    if agent_pubkey:
+        injected += f'\nTG_AGENT_PUBKEY="{agent_pubkey}"'
+    src = src.replace("#@@BOOTSTRAP_TOKEN_LINE@@", injected)
     out = Path(dest) / "install.sh"
     out.write_text(src)
     out.chmod(0o755)
@@ -904,11 +907,22 @@ def test_installer_uninstall_path_removes_the_uninstaller(panel, tmp_path: Path)
 @pytest.fixture()
 def installed(panel, tmp_path: Path):
     """A fully installed agent staged into tmp_path (no init system is touched)."""
-    script = stage_installer(tmp_path, panel.url, panel.token)
+    from app.services import agent_signing
+
+    signing_key = agent_signing.generate_keypair()
+    pinned = agent_signing.keypair_public_b64(signing_key)
+    script = stage_installer(tmp_path, panel.url, panel.token, pinned)
     env = agent_env(tmp_path)
     result = run(["dash", str(script)], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    return {"tmp": tmp_path, "env": env, "script": script, "panel": panel}
+    return {
+        "tmp": tmp_path,
+        "env": env,
+        "script": script,
+        "panel": panel,
+        "signing_key": signing_key,
+        "pinned_pubkey": pinned,
+    }
 
 
 def _spawn(cmd: list, env: dict, log: Path) -> subprocess.Popen:
@@ -1178,6 +1192,38 @@ def _test_bundle(version: str, files: dict[str, bytes] | None = None) -> bytes:
     return gzip.compress(buf.getvalue(), mtime=0)
 
 
+def _usign_verifier(env: dict, tmp_path: Path) -> dict:
+    """An env whose PATH carries a `usign` that can verify signatures.
+
+    The router runs OpenWrt's usign; the test host may only have signify-openbsd (Debian) or
+    the usign source build. Both read the same Ed25519 structures, so a shim under the name
+    the agent invokes is enough - and skipping when neither exists keeps the suite honest
+    about what it proved. The agent's verify_bundle_signature always passes `-V -q -m -p -x`,
+    which both tools accept.
+    """
+    real = shutil.which("usign") or shutil.which("signify-openbsd") or shutil.which("signify")
+    if real is None:
+        pytest.skip("no usign/signify on this host to verify the signature")
+    bindir = tmp_path / "usign-bin"
+    bindir.mkdir(exist_ok=True)
+    shim = bindir / "usign"
+    shim.write_text(f'#!/bin/sh\nexec "{real}" "$@"\n')
+    shim.chmod(0o755)
+    return {**env, "PATH": f"{bindir}:{env['PATH']}"}
+
+
+def _advertise(panel, version: str, sha: str, signature: str | None) -> None:
+    """Point the mock panel's heartbeat at a bundle the test signed (or left unsigned)."""
+    update = {
+        "version": version,
+        "url": panel.url + "/api/v1/routers/r-test001/agent-update",
+        "sha256": sha,
+    }
+    if signature is not None:
+        update["signature"] = signature
+    panel.desired = {"agent_update": update}
+
+
 @needs_sshd
 @pytest.mark.e2e
 @pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
@@ -1188,23 +1234,25 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     upgrade, so no service restart - and no tunnel drop - is needed."""
     import hashlib
 
+    from app.services import agent_signing
+
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
+    env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.5")
+    bundle = _test_bundle("1.6")
     panel.bundle = bundle
-    panel.desired = {
-        "agent_update": {
-            "version": "1.5",
-            "url": panel.url + "/api/v1/routers/r-test001/agent-update",
-            "sha256": hashlib.sha256(bundle).hexdigest(),
-        }
-    }
+    _advertise(
+        panel,
+        "1.6",
+        hashlib.sha256(bundle).hexdigest(),
+        agent_signing.keypair_sign(installed["signing_key"], bundle),
+    )
     # A stale copy that the update must overwrite.
     (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uci_options(config)["client_version"] == "1.5"
+    assert uci_options(config)["client_version"] == "1.6"
     assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
     assert "tunnel not restarted" in result.stderr
     assert any(c["path"].endswith("/agent-update") for c in panel.calls)
@@ -1214,25 +1262,105 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
 @pytest.mark.e2e
 @pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
 def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
+
+    from app.services import agent_signing
+
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
+    env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.5")
+    bundle = _test_bundle("1.6")
     panel.bundle = bundle
-    panel.desired = {
-        "agent_update": {
-            "version": "1.5",
-            "url": panel.url + "/api/v1/routers/r-test001/agent-update",
-            "sha256": "0" * 64,
-        }
-    }
+    _advertise(panel, "1.6", "0" * 64, agent_signing.keypair_sign(installed["signing_key"], bundle))
     stale = tmp / "usr/bin/tunnelgate-uninstall"
     stale.write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "checksum mismatch" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.4"
+    assert uci_options(config)["client_version"] == "1.5"
+
+
+@needs_sshd
+@pytest.mark.e2e
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+def test_heartbeat_rejects_a_bundle_signed_by_another_key(installed) -> None:
+    """A checksum the panel supplies proves nothing against a compromised panel; the pinned key does."""
+    import hashlib
+
+    from app.services import agent_signing
+
+    panel = installed["panel"]
+    tmp, env = installed["tmp"], installed["env"]
+    env = _usign_verifier(env, tmp)
+    config = tmp / "etc/config/tunnelgate"
+    bundle = _test_bundle("1.6")
+    panel.bundle = bundle
+    attacker = agent_signing.generate_keypair()
+    _advertise(
+        panel,
+        "1.6",
+        hashlib.sha256(bundle).hexdigest(),
+        agent_signing.keypair_sign(attacker, bundle),
+    )
+    stale = tmp / "usr/bin/tunnelgate-uninstall"
+    stale.write_text("#!/bin/sh\necho stale\n")
+    result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "does not match the pinned agent key" in result.stderr
+    assert stale.read_text() == "#!/bin/sh\necho stale\n"
+    assert uci_options(config)["client_version"] == "1.5"
+
+
+@needs_sshd
+@pytest.mark.e2e
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+def test_heartbeat_rejects_an_unsigned_bundle(installed) -> None:
+    panel = installed["panel"]
+    tmp, env = installed["tmp"], installed["env"]
+    config = tmp / "etc/config/tunnelgate"
+    bundle = _test_bundle("1.6")
+    panel.bundle = bundle
+    import hashlib
+
+    _advertise(panel, "1.6", hashlib.sha256(bundle).hexdigest(), None)
+    stale = tmp / "usr/bin/tunnelgate-uninstall"
+    stale.write_text("#!/bin/sh\necho stale\n")
+    result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "did not sign the bundle" in result.stderr
+    assert stale.read_text() == "#!/bin/sh\necho stale\n"
+    assert uci_options(config)["client_version"] == "1.5"
+
+
+@needs_sshd
+@pytest.mark.e2e
+@pytest.mark.skipif(not shutil.which("dash"), reason="needs dash")
+@pytest.mark.skipif(shutil.which("usign") is not None, reason="a host usign would verify for real")
+def test_heartbeat_refuses_to_update_without_a_signature_verifier(installed) -> None:
+    """No usign on the router: fail closed, not open - an unverified bundle is never applied."""
+    import hashlib
+
+    from app.services import agent_signing
+
+    panel = installed["panel"]
+    tmp, env = installed["tmp"], installed["env"]
+    config = tmp / "etc/config/tunnelgate"
+    bundle = _test_bundle("1.6")
+    panel.bundle = bundle
+    _advertise(
+        panel,
+        "1.6",
+        hashlib.sha256(bundle).hexdigest(),
+        agent_signing.keypair_sign(installed["signing_key"], bundle),
+    )
+    stale = tmp / "usr/bin/tunnelgate-uninstall"
+    stale.write_text("#!/bin/sh\necho stale\n")
+    result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "usign is not installed" in result.stderr
+    assert stale.read_text() == "#!/bin/sh\necho stale\n"
+    assert uci_options(config)["client_version"] == "1.5"
 
 
 # ---------------------------------------------------------------------------------------

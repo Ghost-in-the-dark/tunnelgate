@@ -190,9 +190,35 @@ Login always mints a normal-length session first (`TUNNELGATE_SESSION_TTL_MINUTE
 answering yes calls this route with `remember: true`, which moves the session row's expiry and
 both cookie lifetimes to `TUNNELGATE_REMEMBER_SESSION_TTL_MINUTES` (default 14400 = 10 days)
 and answers `200 SessionOut`. Answering no can send `remember: false`, which puts an
-extended session back on the default TTL. Either way the two `Set-Cookie` headers are sent
-again with the matching `Max-Age`, and `auth.remember` is written to the audit log with
-`{"remember": bool, "minutes": int}` in `detail`. The session token itself does not change.
+extended session back on the default TTL. **Every call rotates the session bearer and the
+CSRF token**: both cookies get new values, the old bearer hash stops matching (a copied cookie
+cannot ride the remembered session) and the old CSRF token fails `403 csrf_failed`. The two
+`Set-Cookie` headers are sent with the matching `Max-Age`, and `auth.remember` is written to
+the audit log with `{"remember": bool, "minutes": int, "rotated": true}` in `detail`.
+
+### `GET /api/auth/sessions`
+
+Session (`CurrentUser`). → `200` list of `PanelSessionOut` for **this account only**:
+
+```json
+[{"id": "…", "current": true, "ip": "203.0.113.9", "user_agent": "Mozilla/5.0 …",
+  "created_at": "…", "last_used_at": "…", "expires_at": "…"}]
+```
+
+Live sessions only (not revoked, not expired), most recently used first. `current` marks the
+session that made the call. `last_used_at` moves at most once per second, on any request.
+`GET /api/auth/sessions` itself requires a live panel session; a revoked one gets `401`.
+
+### `DELETE /api/auth/sessions/{id}`
+
+Session + CSRF. Revokes one of the caller's own sessions (`204`). `404 not_found` when the id
+is missing or belongs to another account; `409 current_session` for the session making the call
+(use `POST /api/auth/logout`). Audited as `auth.session_revoked`.
+
+### `POST /api/auth/sessions/revoke-others`
+
+Session + CSRF. Revokes every live session of the caller other than the current one → `204`.
+Audited as `auth.sessions_revoked` with `{"count": n}`.
 
 ### `POST /api/auth/password`
 
@@ -289,7 +315,11 @@ a secure context, `localhost` excepted).
 Opening a console or a router's LuCI requires a 6-digit PIN the signed-in account sets for itself.
 The PIN is a step-up check on top of the panel session: the session still authenticates the caller,
 and the PIN is asked for again after the configured reuse window (`TUNNELGATE_PIN_REUSE_SECONDS`,
-60 s by default; `0` asks every time, `3600` is the maximum). An account without MFA enrolled cannot
+60 s by default; `0` asks every time, `3600` is the maximum). The window belongs to the panel
+session that entered the PIN (`user_pin_passes`, one row per user + session): a second session of
+the same account must enter the PIN again, and changing the PIN closes every other session's
+window. `PinStatusOut.recently_verified` reports the window of the calling session. An account
+without MFA enrolled cannot
 set a PIN - the second factor comes first (`403 mfa_required`). All four routes need a session, and
 the mutating ones need CSRF as well (`403 csrf_failed`).
 
@@ -298,17 +328,21 @@ the mutating ones need CSRF as well (`403 csrf_failed`).
 | `GET /api/auth/pin` | — | `200` `PinStatusOut` |
 | `POST /api/auth/pin/setup` | `{password, pin}` | `200` `PinStatusOut` |
 | `POST /api/auth/pin/verify` | `{pin}` | `200` `PinStatusOut` |
-| `POST /api/auth/pin/change` | `{password, pin}` | `200` `PinStatusOut` |
+| `POST /api/auth/pin/change` | `{pin, password}` or `{pin, old_pin}` | `200` `PinStatusOut` |
 
 `PinStatusOut` = `{"configured": true, "mfa_enabled": true, "recently_verified": true,
 "reuse_seconds": 60, "locked": false, "locked_until": null}` (the default `reuse_seconds`; it
 mirrors the effective `TUNNELGATE_PIN_REUSE_SECONDS`). `pin` must be exactly six digits
 (`422 validation_error` otherwise); `password` is the account's current password and is rechecked
-before every setup or change (`403 invalid_credentials`).
+before setup and before a change that uses it (`403 invalid_credentials`); `old_pin` is the
+current PIN and may be supplied instead of the password on `change`.
 
 `setup` refuses an existing PIN with `409 pin_already_set`, and refuses an account without a second
 factor with `403 mfa_required`. `change` refuses an account with no PIN (`409 pin_not_set`) and
-clears any lockout. `verify` opens the reuse window; five consecutive wrong PINs lock the PIN for
+clears any lockout; it needs the current password or the current PIN (`422 validation_error` when
+both are absent). A wrong `old_pin` is `403 pin_incorrect`, counts toward the same five-attempt
+lockout (`423 pin_locked`) and 10-per-minute rate limit as `verify`; the password path does not
+consume the PIN attempt budget. `verify` opens the reuse window; five consecutive wrong PINs lock the PIN for
 five minutes (`423 pin_locked`, `Retry-After`) and the endpoint is rate limited to 10 attempts per
 minute per IP and per user (`429 rate_limited`); a wrong PIN is `403 pin_incorrect`. Success audits
 `auth.pin_verified`; failures audit `auth.pin_failed` with `outcome: denied`, setup audits
@@ -515,9 +549,10 @@ Cheap endpoint for the wizard's 2-second poll.
 Header: `X-Bootstrap-Token`.
 
 → `200 text/x-shellscript`, `Cache-Control: no-store`, with `TG_PANEL_URL`,
-`TG_BOOTSTRAP_TOKEN` and `TG_TLS_VERIFY` (`1` or `0`, from the agent endpoint's `verify_tls`)
-substituted into the script body. The token is **never** echoed in a URL, a log line or a response
-header.
+`TG_BOOTSTRAP_TOKEN`, `TG_TLS_VERIFY` (`1` or `0`, from the agent endpoint's `verify_tls`) and
+`TG_AGENT_PUBKEY` (the panel's usign-format Ed25519 agent-signing public key, generated on first
+use under the data directory) substituted into the script body. The token is **never** echoed in
+a URL, a log line or a response header.
 
 The `os` parameter only selects the shell dialect of the generated script (`linux` → POSIX sh,
 `freebsd` → sh with `pkg` notes, `windows` → a PowerShell equivalent that is documented but
@@ -619,9 +654,10 @@ id is never echoed in the response.
                      "username": "tunnelgate",
                      "host_key_fingerprint": "SHA256:...",
                      "host_key_type": "ssh-ed25519"},
-             "agent_update": {"version": "1.3",
+             "agent_update": {"version": "1.5",
                               "url": "https://panel.example.com/api/v1/routers/9f3c.../agent-update",
-                              "sha256": "<64 hex>"}},
+                              "sha256": "<64 hex>",
+                              "signature": "<base64 usign Ed25519 signature>"}},
  "console": {"serial": 1, "user": "root",
              "public_key": "ssh-ed25519 AAAA... tunnelgate-console",
              "fingerprint": "SHA256:...",
@@ -651,11 +687,16 @@ signals the running `ssh-loop` so procd respawns it. A wrong key, an unreachable
 fingerprint or a malformed value leaves the stored endpoint untouched and logs the reason.
 
 `desired.agent_update` is present while the router reports a `client_version` older than the
-agent this panel ships (`version`, `url`, `sha256` of the bundle). The agent downloads the
-bundle from `POST /api/v1/routers/{id}/agent-update`, verifies the archive and file checksums,
-replaces its scripts in place and rewrites `tunnelgate.main.client_version`; it never restarts
-the tunnel. A router that never reported a `client_version` gets no `agent_update` (agents
-older than the field cannot understand it and need one installer re-run or key rotation).
+agent this panel ships (`version`, `url`, `sha256` and `signature` of the bundle). The
+`signature` is the base64 body of a 74-byte usign Ed25519 signature struct over the exact
+bundle bytes, made with the panel's agent-signing key (`<data_dir>/agent-signing.key`, mode
+0600, generated on first use); the matching public key was pinned into the router as
+`tunnelgate.main.agent_pubkey` at install time (`TG_AGENT_PUBKEY` in the install script). The
+agent downloads the bundle from `POST /api/v1/routers/{id}/agent-update`, verifies the signature
+with `usign`, verifies the archive and file checksums, replaces its scripts in place and
+rewrites `tunnelgate.main.client_version`; it never restarts the tunnel. A router that never
+reported a `client_version` gets no `agent_update` (agents older than the field cannot
+understand it and need one installer re-run or key rotation).
 `verify_tls` is still not part of `desired`: changing the flag never reaches an installed router,
 whose policy is the `tunnelgate.main.tls_verify` option the installer wrote - see
 `docs/SECURITY.md`, "When to turn certificate verification off".
@@ -680,9 +721,11 @@ Router-facing. Authenticates with the router API token exactly like the heartbea
 (`X-Api-Token`, Basic username or an `api_token` JSON body field); a router can only fetch its
 own bundle. Returns `application/gzip`: the deterministic tar.gz the panel ships
 (`VERSION`, `SHA256SUMS`, `json.sh`, `ssh-loop`, `tunnelgate-heartbeat`, `tunnelgate-uninstall`,
-`tunnelgate.init`), with `X-TunnelGate-Agent-Version` and `X-TunnelGate-Agent-Sha256` headers
+`tunnelgate.init`), with `X-TunnelGate-Agent-Version`, `X-TunnelGate-Agent-Sha256` and
+`X-TunnelGate-Agent-Signature` (base64 usign Ed25519 signature over the response body) headers
 and `Cache-Control: no-store`. → `200`; `401 invalid_api_token`; `503 agent_bundle_unavailable`
-when this deployment has no `agent/` tree.
+when this deployment has no `agent/` tree; `503 agent_signing_unavailable` when the agent-signing
+key cannot be loaded or created.
 
 ---
 
@@ -1133,7 +1176,7 @@ liveness only, such as the panel's own agent-endpoint check, rely on HTTP 200 an
 {"panel_url": "http://127.0.0.1:8080", "subdomain_suffix": "panel.example.com",
  "route_mode": "subdomain", "gateway_host": "gate.panel.example.com",
  "bootstrap_ttl_minutes": 15, "poll_interval_seconds": 2, "proxy_driver": "nginx",
-"version": "1.11.5",
+"version": "1.11.5-r1",
  "agent_url": "https://panel.example.com",
  "agent_endpoint": {"scheme": "https", "host": "panel.example.com", "port": null,
                     "source": "environment", "verify_tls": true},
@@ -1173,7 +1216,7 @@ and is not scoped.
 ### `GET /api/v1/update`
 
 ```json
-{"current_version": "1.11.5", "latest_version": "1.12.0", "available": true,
+{"current_version": "1.11.5-r1", "latest_version": "1.12.0", "available": true,
  "release_url": "https://github.com/Ghost-in-the-dark/tunnelgate/releases/tag/v1.12.0",
  "published_at": "2026-12-30T00:00:00Z", "checked_at": "2026-12-30T04:00:00Z",
  "error": null, "enabled": true}

@@ -254,14 +254,21 @@ without paging. Passwords are never recorded.
 
 **Account** - identity card with role, change-password form (current, new,
 repeat, with a strength meter and match validation), and an appearance picker.
-Below it sits the **MFA** card: TOTP status with setup (QR code, manual secret, confirm
+Below it sits the **Active sessions** card: the live panel sessions of the
+account with the client (browser and platform from the User-Agent), the ip, when
+it was last seen and when it signed in; the calling session carries a **This
+device** badge, every other row has **Sign out** (revokes that one session), and
+**Sign out others** revokes all other live sessions behind a confirmation. The
+list refreshes every 30 seconds.
+Next sits the **MFA** card: TOTP status with setup (QR code, manual secret, confirm
 code), enable/disable and regenerate-recovery-codes actions, plus the passkey list
 (name, added, last used) with add and remove. Every sensitive action re-asks for the
 current password in a modal; the recovery codes are shown once after TOTP enrolment and
 cannot be dismissed by clicking the backdrop.
 Below it sits the **PIN** card: it says whether the account has a 6-digit PIN, whether
 the reuse window is currently open and how long it lasts (the configured
-`reuse_seconds`), and offers **Set PIN** (password + new PIN) or **Change PIN**. An
+`reuse_seconds`), and offers **Set PIN** (password + new PIN) or **Change PIN** (confirmed
+with the account password or the current PIN, chosen with a two-button switch). An
 account without MFA sees a note to enrol a factor first.
 **Users** (admin only) - table with role, status, last sign-in, per-row menu to
 edit, disable or delete; your own row cannot disable or delete itself, and the

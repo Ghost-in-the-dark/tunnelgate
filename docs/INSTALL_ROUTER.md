@@ -84,9 +84,13 @@ Every line of that is deliberate, and each one was forced by how a stock router 
   history entry (`history -c` or delete the line) and remove the fetched script; a successful
   exchange already made the token useless, but the file still carries it.
 
-The fetched script is left in `/tmp/tg-install.$$.sh`. The panel injects **four** assignments at
-the top of it - `TG_PANEL_URL`, `TG_BOOTSTRAP_TOKEN`, `TG_OS_TYPE` and `TG_TLS_VERIFY` - of
-which the URL and the token are required; nothing else in the file is secret. The private key
+The fetched script is left in `/tmp/tg-install.$$.sh`. The panel injects **five** assignments at
+the top of it - `TG_PANEL_URL`, `TG_BOOTSTRAP_TOKEN`, `TG_OS_TYPE`, `TG_TLS_VERIFY` and
+`TG_AGENT_PUBKEY` - of which the URL and the token are required; nothing else in the file is
+secret. `TG_AGENT_PUBKEY` is the panel's **public** agent-signing key (usign Ed25519 format),
+which the installer pins in UCI as `tunnelgate.main.agent_pubkey`; from then on every
+self-update bundle must be signed with the matching private key, which stays in the panel's
+`data_dir` and never reaches the router. The private key
 is not there at all: it is minted by the exchange, after the script is already running.
 It is written under the router's `/tmp` with the process umask and is **not** deleted by the
 installer (it is the script currently running); `rm -f /tmp/tg-install.*.sh` after the install
@@ -141,9 +145,12 @@ open the router's own LuCI through the tunnel.
    library linked, so an https fetch dies with "SSL support not available";
    `opkg install libustream-wolfssl` fixes it
    (on 19.07 the exact package name is `libustream-wolfssl20150806`). The installer detects and
-   names this case itself;
+   names this case itself. It also makes sure `usign` is available for verifying signed
+   self-updates (best effort: `apk add usign` / `opkg install usign`, and records whether it
+   installed the package in `tunnelgate.main.installer_usign` so `--purge` can remove it;
+   an already-present `usign` is left alone);
 3. posts `hostname`, `model`, `openwrt_version`, `mac`, `lan_ip`, `uptime_seconds`,
-   `client_version` (the agent version, currently `1.4`) and `bootstrap_token` to
+   `client_version` (the agent version, currently `1.5`) and `bootstrap_token` to
    `/api/v1/routers/bootstrap/exchange`. The token travels **in the
    JSON body and nowhere else** - it is never on a command line, because every local user can
    read `/proc/<pid>/cmdline`. On a stock router the body is also the only channel that works,
@@ -153,7 +160,7 @@ open the router's own LuCI through the tunnel.
 5. scans the panel's host key and **aborts** unless the fingerprint matches the one in the
    response, then pins it in `/root/.ssh/known_hosts`;
 6. writes `/etc/config/tunnelgate` (UCI, 0600) with the panel host/port, ports, API token,
-   heartbeat URL and `tls_verify` (section 8);
+   heartbeat URL, `tls_verify` (section 8) and the pinned `agent_pubkey`;
 7. installs `/usr/bin/ssh-loop`, `/usr/bin/tunnelgate-heartbeat`,
    `/usr/bin/tunnelgate-uninstall`, `/usr/lib/tunnelgate/json.sh` and
    `/etc/init.d/tunnelgate`;
@@ -181,7 +188,7 @@ pinned in `H`, before running it:
     # TunnelGate router agent installer (OpenWrt, POSIX sh / busybox ash).
 
 The sentinel is line 2 of what the panel serves, right under
-`#!/bin/sh`, and the four `TG_*` assignments are injected below it.
+`#!/bin/sh`, and the five `TG_*` assignments are injected below it.
 
 Three things depend on it, which is why the installer repeats the check on itself before touching
 anything:
@@ -314,23 +321,29 @@ command in the panel and run it again - it reuses the same router row and the sa
 
 ### Give an existing router the passwordless LuCI agent
 
-The agent carries its version in `CLIENT_VERSION` (currently `1.4`) and reports it as
+The agent carries its version in `CLIENT_VERSION` (currently `1.5`) and reports it as
 `client_version` on every heartbeat. Each exchange and every heartbeat reports the router's
 host facts - `hostname`, `model`, `openwrt_version`, `mac`, `lan_ip` (the router's own LAN
 address, e.g. `192.168.50.150`), `uptime_seconds` and `client_version`; the exchange also
 carries the single-use `bootstrap_token`. When the panel ships a newer agent it adds
-`desired.agent_update` (`version`, `url`, `sha256`) to the heartbeat response, and the agent
-self-updates on its next loop: it downloads a checksummed tar.gz bundle from the panel,
-verifies the archive and every per-file checksum, replaces `/usr/lib/tunnelgate/json.sh`,
+`desired.agent_update` (`version`, `url`, `sha256`, `signature`) to the heartbeat response,
+and the agent self-updates on its next loop: it downloads a signed, checksummed tar.gz bundle
+from the panel, verifies its Ed25519 signature against the `agent_pubkey` pinned at install
+time (with `usign -V`), verifies the archive and every per-file checksum, replaces
+`/usr/lib/tunnelgate/json.sh`,
 `/usr/bin/ssh-loop`, `/usr/bin/tunnelgate-heartbeat`, `/usr/bin/tunnelgate-uninstall` and
 `/etc/init.d/tunnelgate` atomically, and bumps `tunnelgate.main.client_version`. It never
 restarts the tunnel: `/usr/bin/ssh-loop` is replaced on disk and picked up on the next
 reconnect, while the procd heartbeat loop re-executes the heartbeat script every 60 s. An
 installed agent older than 1.1 does not understand `desired.agent_update` and still needs one
 re-run of the installer (or a key rotation followed by the installer); every agent from 1.1 on
-upgrades itself, so a 1.2 agent pulls 1.4 on its next heartbeat and starts following
+upgrades itself, so a 1.2 agent pulls 1.5 on its next heartbeat and starts following
 `desired.ssh`. Agents on OpenWrt 18.06 cannot self-update, because its uclient-fetch has no
-`--post-file` (and therefore no heartbeat either).
+`--post-file` (and therefore no heartbeat either). An agent installed **before** the signing
+key was pinned (no `agent_pubkey` in UCI) refuses an unsigned update and logs `no agent_pubkey
+pinned in UCI` - re-run the installer once to pin it. An agent with no `usign` binary refuses
+the update as well (`usign is not installed`); the installer installs it best-effort, and a
+router where that failed stays on its current version until `opkg install usign`.
 
 ### The panel moved its SSH endpoint
 
@@ -382,7 +395,7 @@ reboot.
 | tunnel up, panel says **offline** | LuCI down or wrong `router_http_port` | `/etc/init.d/uhttpd status` |
 | panel 502 on the LuCI URL | listener up, LuCI dead | start `uhttpd`, `logread | grep uhttpd` |
 | console connects then closes | dropbear not running, or key serial not consumed yet | `logread -e tunnelgate | grep console` |
-| LuCI still asks for its own password as admin/operator | the router's agent predates agent 1.1 (it self-updates within ~2 minutes once it reports `client_version` 1.1 and the panel ships a newer agent), or rpcd/ubus is unavailable so the agent sent no `luci_session` | check `client_version` on the router page is `1.4` and `tunnelgate.main.client_version` in UCI; check `ubus call session get '{"ubus_rpc_session":"..."}'` works and `rpcd` is running; agents older than 1.1 need one installer re-run; `viewer` accounts always get the LuCI password prompt |
+| LuCI still asks for its own password as admin/operator | the router's agent predates agent 1.1 (it self-updates within ~2 minutes once it reports `client_version` 1.1 and the panel ships a newer agent), or rpcd/ubus is unavailable so the agent sent no `luci_session` | check `client_version` on the router page is `1.5` and `tunnelgate.main.client_version` in UCI; check `ubus call session get '{"ubus_rpc_session":"..."}'` works and `rpcd` is running; agents older than 1.1 need one installer re-run; `viewer` accounts always get the LuCI password prompt |
 | The router heartbeats but LuCI and the console are unreachable | its tunnel dials an ssh endpoint that is no longer the panel's; the heartbeat keeps working while the reverse tunnel does not | check `ssh-loop` on the router (`logread -e ssh-loop`), `tunnelgate.main.ssh_host` / `ssh_port` in UCI, and `TUNNELGATE_SSH_HOST` / `TUNNELGATE_SSH_PORT` on the panel; agent 1.3+ adopts `desired.ssh` after verifying the host key - if it logs `desired ssh endpoint ... host key could not be verified` or `unreachable`, check `TUNNELGATE_SSH_HOST_KEY_PATH` and that the new sshd is reachable from the router, then re-run the installer |
 
 ### The router dials its own WAN address
@@ -452,6 +465,7 @@ drive the real scripts, but they also work on a device:
 | `TG_KEY_PATH` | `/root/.ssh/tunnelgate_ed25519` |
 | `TG_KNOWN_HOSTS` | `/root/.ssh/known_hosts` |
 | `TG_TLS_VERIFY` | injected by the panel; otherwise `tunnelgate.main.tls_verify` (section 8) |
+| `TG_AGENT_PUBKEY` | injected by the panel; pinned as `tunnelgate.main.agent_pubkey` (self-updates refuse to apply a bundle without a valid signature) |
 | `TG_TLS_WARN_FILE` | `/tmp/.tunnelgate-tls-warning` (rate limits the once-per-boot warning) |
 | `TG_TLS_CAP_WARN_FILE` | `/tmp/.tunnelgate-tls-capability-warning` (the same for the "cannot verify" warning) |
 | `TG_TLS_LIB_DIRS` | `/lib /usr/lib` (where a TLS-capable libustream is looked for) |

@@ -8,6 +8,78 @@ Panel and router are versioned separately: `agent/install.sh` carries its own
 `CLIENT_VERSION` (the bootstrap protocol the panel records per router), so a panel patch release
   does not require reinstalling every router.
 
+## [1.11.5-r1] - 2027-01-02
+
+Beta build of 1.11.5 that closes the remaining findings of the security review (items 1-6).
+
+### Security
+
+- **PIN reuse is per panel session.** `user_pin_passes` (new table, one row per user + session)
+  replaces the single `last_verified_at` on `user_pins`. A second session of the same account -
+  a stolen or shared cookie, another browser - must enter the PIN again instead of inheriting
+  the owner's open reuse window, and changing the PIN closes every other session's window.
+  Rows for revoked or expired sessions are pruned on write. `PinStatusOut.recently_verified`
+  now reports the calling session's window.
+- **scrypt cost raised to `n=2**16` (64 MiB working memory).** New and changed passwords and
+  PINs are hashed at the new cost; existing `n=2**14` hashes still verify (the parameters
+  travel in the stored string). The `maxmem` limit is derived from the hash parameters and
+  bounded (`SCRYPT_MAX_N/R/P`) so a corrupted row cannot request unbounded memory.
+- **Agent bundle updates are signed, not just checksummed.** A new usign-format Ed25519 key
+  (`<data_dir>/agent-signing.key`, 0600, generated on first use) signs every agent bundle; its
+  public half is injected into the install script as `TG_AGENT_PUBKEY` and pinned on the router
+  as `tunnelgate.main.agent_pubkey`. `desired.agent_update` now carries `signature`
+  (base64 usign signature over the bundle bytes) and the download repeats it in
+  `X-TunnelGate-Agent-Signature`. Agent 1.5 verifies it with `usign -V` against the pinned
+  key and refuses an unsigned bundle, a missing usign, a missing pin or a wrong key. The
+  installer installs `usign` best effort and records `tunnelgate.main.installer_usign` so
+  `--purge` can remove it. The panel answers `503 agent_signing_unavailable` when its key is
+  unusable and logs `agent signing key is unavailable; not advertising an update`.
+- **WebSocket compression is off.** Every shipped launcher (`deploy/systemd/tunnelgate.service`,
+  `deploy/docker/entrypoint.sh`, `scripts/dev.sh`) passes `--ws-per-message-deflate False` to
+  uvicorn, so the console WebSocket no longer negotiates `permessage-deflate` (the CRIME/BREACH
+  oracle over keystrokes). nginx `gzip on` for HTTP responses is unchanged.
+- **`POST /api/auth/remember` rotates the session bearer and CSRF token.** Both cookies get new
+  values on every call (and both old ones stop working); the audit detail gains `"rotated": true`.
+- **`POST /api/auth/pin/change` accepts the current PIN as well as the account password.**
+  `{pin, password}` or `{pin, old_pin}`; a wrong `old_pin` goes through the same limiter and
+  5-failure lockout as `/verify`, and the password path does not consume the PIN attempt budget.
+- **`docs/SECURITY.md`** documents the agent-bundle signing key, the per-session PIN window,
+  the new scrypt cost, WebSocket compression and the heartbeat SSH-endpoint move (agent 1.3+, panel 1.8.0).
+
+### Added
+
+- **Session inventory and remote sign-out.** `GET /api/auth/sessions` lists the caller's live
+  panel sessions (current one marked, with IP, user agent, created/last used/expires);
+  `DELETE /api/auth/sessions/{id}` and `POST /api/auth/sessions/revoke-others` revoke them.
+  Settings -> Account shows the list with a Sign out button per row and "Sign out other devices".
+  `PanelSession.last_used_at` now moves at most once per second on any request, and the audit
+  log records `auth.session_revoked` / `auth.sessions_revoked`.
+- **Tests** for the new rules: `/pin/change` old-PIN path (`tests/test_pin.py`), an enrolment
+  token is not a panel session (`tests/test_mfa.py`), sessions (`tests/test_sessions.py`),
+  agent signing (`tests/test_agent_signing.py`, `tests/test_installer.py`), WebSocket
+  compression (`tests/test_ws_compression.py`) and agent-update signature headers
+  (`tests/test_agent_update.py`).
+
+### Changed
+
+- **The router agent is at `CLIENT_VERSION` 1.5.** It verifies bundle signatures with `usign`.
+  Agents 1.1 and newer pick it up through the normal self-update once the router has
+  `agent_pubkey` pinned; **an installed 1.4 router has no pinned key yet, so re-run the
+  installer (or rotate the key from the panel) once** to pin it - until then the new agent
+  refuses the update (`no agent_pubkey pinned in UCI`). Agent 1.4 ignores the new fields.
+- Version strings may now carry a `-rN` beta suffix (`1.11.5-r1`); the version tests parse it,
+  order `-rN` above its base version in the changelog and accept it in every documented pin.
+
+### Upgrade notes
+
+- New table `user_pin_passes` is created by `init-db` / startup `create_all`; no `ALTER TABLE`
+  is required.
+- Re-run the router installer once per router to pin the agent-signing public key before
+  agent 1.5 can self-update. The panel's signing key stays in `<data_dir>/agent-signing.key`
+  (back it up with the database; without it a router's pinned key will not match after a
+  panel rebuild until the installer is re-run with the new key).
+- Panel-only change otherwise: rebuild the SPA on upgrade as usual.
+
 ## [1.11.5] - 2026-12-31
 
 ### Changed

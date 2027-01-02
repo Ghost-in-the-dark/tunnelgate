@@ -280,10 +280,156 @@ function AccountTab() {
         </div>
       </section>
 
+      <SessionsSection />
+
       <MfaSection />
       <PinSection />
     </div>
   )
+}
+
+/* -------------------------------------------------------- sessions */
+function SessionsSection() {
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [confirmOthers, setConfirmOthers] = useState(false)
+
+  const sessionsQuery = useQuery({
+    queryKey: ['sessions'],
+    queryFn: ({ signal }) => api.sessions(signal),
+    refetchInterval: 30_000,
+  })
+
+  const revokeMutation = useMutation({
+    mutationFn: (id: string) => api.revokeSession(id),
+    onSuccess: () => {
+      toast.success('Session signed out.')
+      void queryClient.invalidateQueries({ queryKey: ['sessions'] })
+    },
+    onError: (err) => toast.error(friendlyMessage(err)),
+  })
+
+  const revokeOthersMutation = useMutation({
+    mutationFn: () => api.revokeOtherSessions(),
+    onSuccess: () => {
+      setConfirmOthers(false)
+      toast.success('Other sessions signed out.')
+      void queryClient.invalidateQueries({ queryKey: ['sessions'] })
+    },
+    onError: (err) => {
+      setConfirmOthers(false)
+      toast.error(friendlyMessage(err))
+    },
+  })
+
+  const rows = sessionsQuery.data ?? []
+
+  return (
+    <section className="tg-card p-3.5">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h2 className="text-xs font-medium text-text">Active sessions</h2>
+          <p className="mt-0.5 text-2xs text-muted">
+            Every browser or device signed in to this account. Sign out one you do not recognise.
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={rows.length < 2 || revokeOthersMutation.isPending}
+          onClick={() => setConfirmOthers(true)}
+        >
+          Sign out others
+        </Button>
+      </div>
+
+      <div className="mt-3 border-t border-border pt-2">
+        {sessionsQuery.isLoading ? (
+          <div className="space-y-2 py-2" aria-hidden="true">
+            <Skeleton className="h-8 w-full" />
+            <Skeleton className="h-8 w-full" />
+          </div>
+        ) : sessionsQuery.isError ? (
+          <ErrorState error={sessionsQuery.error} onRetry={() => void sessionsQuery.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            icon="server"
+            title="No active sessions"
+            description="You will see every signed-in device here."
+          />
+        ) : (
+          <ul className="divide-y divide-border">
+            {rows.map((row) => (
+              <li key={row.id} className="flex items-center justify-between gap-3 py-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-xs font-medium text-text" title={row.user_agent ?? undefined}>
+                      {row.user_agent ? shortAgent(row.user_agent) : 'Unknown client'}
+                    </span>
+                    {row.current ? <Badge tone="accent">This device</Badge> : null}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-3xs text-faint">
+                    <span>{row.ip ?? 'no address'}</span>
+                    <span>seen {row.last_used_at ? relativeTime(row.last_used_at) : '—'}</span>
+                    <span>signed in {row.created_at ? absoluteTime(row.created_at) : '—'}</span>
+                  </div>
+                </div>
+                {!row.current ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="logout"
+                    loading={revokeMutation.isPending && revokeMutation.variables === row.id}
+                    onClick={() => revokeMutation.mutate(row.id)}
+                  >
+                    Sign out
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={confirmOthers}
+        title="Sign out other sessions?"
+        description="Every other browser and device signed in to your account will be signed out at once. This session stays open."
+        confirmLabel="Sign out others"
+        destructive
+        loading={revokeOthersMutation.isPending}
+        onConfirm={() => revokeOthersMutation.mutate()}
+        onClose={() => setConfirmOthers(false)}
+      />
+    </section>
+  )
+}
+
+/** One-line label for a User-Agent string: browser family and platform, not the full header. */
+function shortAgent(agent: string): string {
+  const browser = /Firefox\//.test(agent)
+    ? 'Firefox'
+    : /Edg\//.test(agent)
+      ? 'Edge'
+      : /Chrome\//.test(agent)
+        ? 'Chrome'
+        : /Safari\//.test(agent)
+          ? 'Safari'
+          : /curl\//.test(agent)
+            ? 'curl'
+            : agent.slice(0, 40)
+  const platform = /Android/.test(agent)
+    ? 'Android'
+    : /iPhone|iPad/.test(agent)
+      ? 'iOS'
+      : /Windows/.test(agent)
+        ? 'Windows'
+        : /Mac OS X|Macintosh/.test(agent)
+          ? 'Mac'
+          : /Linux/.test(agent)
+            ? 'Linux'
+            : ''
+  return platform ? `${browser} on ${platform}` : browser
 }
 
 function passwordStrength(pw: string): 0 | 1 | 2 | 3 | 4 {
@@ -327,16 +473,25 @@ function PinSection() {
 
   const [editing, setEditing] = useState(false)
   const [password, setPassword] = useState('')
+  const [oldPin, setOldPin] = useState('')
+  const [proof, setProof] = useState<'password' | 'oldpin'>('password')
   const [pin, setPin] = useState('')
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [fieldError, setFieldError] = useState<{ password?: string; pin?: string; confirm?: string }>({})
+  const [fieldError, setFieldError] = useState<{
+    password?: string
+    oldPin?: string
+    pin?: string
+    confirm?: string
+  }>({})
 
   const configured = status?.configured === true
   const showForm = !configured || editing
 
   const reset = () => {
     setPassword('')
+    setOldPin('')
+    setProof('password')
     setPin('')
     setConfirm('')
     setError(null)
@@ -345,7 +500,9 @@ function PinSection() {
 
   const mutation = useMutation({
     mutationFn: () =>
-      configured ? api.pinChange(password, pin) : api.pinSetup(password, pin),
+      configured
+        ? api.pinChange(pin, proof === 'oldpin' ? { oldPin } : { password })
+        : api.pinSetup(password, pin),
     onSuccess: () => {
       reset()
       setEditing(false)
@@ -357,6 +514,10 @@ function PinSection() {
         setFieldError({ password: 'Current password is incorrect.' })
         return
       }
+      if (err instanceof ApiError && err.code === 'pin_incorrect') {
+        setFieldError({ oldPin: 'Current PIN is incorrect.' })
+        return
+      }
       setError(friendlyMessage(err))
     },
   })
@@ -364,7 +525,11 @@ function PinSection() {
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     const next: typeof fieldError = {}
-    if (!password) next.password = 'Enter your account password.'
+    if (!configured || proof === 'password') {
+      if (!password) next.password = 'Enter your account password.'
+    } else if (!/^\d{6}$/.test(oldPin)) {
+      next.oldPin = 'Enter your current 6-digit PIN.'
+    }
     if (!/^\d{6}$/.test(pin)) next.pin = 'The PIN must be exactly 6 digits.'
     if (pin !== confirm) next.confirm = 'The two PINs do not match.'
     setFieldError(next)
@@ -400,17 +565,59 @@ function PinSection() {
       ) : showForm ? (
         <form className="mt-3 space-y-3 border-t border-border pt-3" noValidate onSubmit={submit}>
           {error ? <InlineAlert tone="danger">{error}</InlineAlert> : null}
-          <TextField
-            label="Account password"
-            name="pin_password"
-            markOptional={false}
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            error={fieldError.password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
+          {configured ? (
+            <div>
+              <p className="tg-label">Confirm it with</p>
+              <div className="mt-1 flex items-center gap-2">
+                {(['password', 'oldpin'] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    aria-pressed={proof === option}
+                    onClick={() => {
+                      setProof(option)
+                      setFieldError((prev) => ({ ...prev, password: undefined, oldPin: undefined }))
+                    }}
+                    className={cn(
+                      'rounded border px-3 py-1.5 text-xs transition-colors',
+                      proof === option
+                        ? 'border-accent bg-accent/10 text-text'
+                        : 'border-border bg-surface-2 text-muted hover:border-border-strong hover:text-text',
+                    )}
+                  >
+                    {option === 'password' ? 'Account password' : 'Current PIN'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {!configured || proof === 'password' ? (
+            <TextField
+              label="Account password"
+              name="pin_password"
+              markOptional={false}
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              error={fieldError.password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          ) : (
+            <TextField
+              label="Current PIN"
+              name="pin_old"
+              markOptional={false}
+              inputMode="numeric"
+              autoComplete="off"
+              required
+              placeholder="000000"
+              maxLength={6}
+              value={oldPin}
+              error={fieldError.oldPin}
+              onChange={(e) => setOldPin(e.target.value.replace(/\D/gu, '').slice(0, 6))}
+            />
+          )}
           <TextField
             label={configured ? 'New PIN' : 'New PIN'}
             name="pin"

@@ -3,6 +3,8 @@
 The PIN is a step-up challenge on top of the panel session. The gate (app/api/gate.py), the
 launch hand-off (app/api/launch.py) and the console start endpoint (app/api/console.py) all ask
 app/services/pin.py::pin_requirement on every open, and the SPA sends missing accounts to /pin.
+The reuse window is per panel session (user_pin_passes), so a second session of the same
+account asks for the PIN again.
 
 Wrong PIN entries are rate limited per IP and per user, and five consecutive failures lock the
 PIN for five minutes (both constants live in app/services/pin.py). Every attempt is audited: a
@@ -16,7 +18,7 @@ import logging
 from fastapi import APIRouter, Depends, Request
 
 from ..config import Settings, utcnow
-from ..deps import CurrentUser, DbSession, SettingsDep, client_ip, csrf_protect
+from ..deps import CurrentSession, CurrentUser, DbSession, SettingsDep, client_ip, csrf_protect
 from ..errors import ApiError
 from ..models import User
 from ..schemas import PinChangeIn, PinSetupIn, PinStatusOut, PinVerifyIn, iso
@@ -45,12 +47,14 @@ def _locked_error(row) -> ApiError:
     )
 
 
-def _status(db, user: User, settings: Settings) -> PinStatusOut:
+def _status(db, user: User, settings: Settings, session_id: str | None = None) -> PinStatusOut:
     row = pin_service.get_pin(db, user.id)
     return PinStatusOut(
         configured=row is not None,
         mfa_enabled=mfa_service.user_has_mfa(db, user.id),
-        recently_verified=pin_service.pin_verified_recently(row, settings.pin_reuse_seconds),
+        recently_verified=pin_service.pin_verified_recently(
+            db, row, settings.pin_reuse_seconds, session_id=session_id
+        ),
         reuse_seconds=settings.pin_reuse_seconds,
         locked=pin_service.pin_is_locked(row),
         locked_until=iso(row.locked_until) if row is not None and row.locked_until else None,
@@ -72,9 +76,11 @@ def _audit(
 
 
 @router.get("", response_model=PinStatusOut)
-def pin_status(db: DbSession, user: CurrentUser, settings: SettingsDep) -> PinStatusOut:
+def pin_status(
+    db: DbSession, user: CurrentUser, session: CurrentSession, settings: SettingsDep
+) -> PinStatusOut:
     """Whether this account has a PIN, has MFA, and verified recently enough for an open."""
-    return _status(db, user, settings)
+    return _status(db, user, settings, session.id)
 
 
 @router.post("/setup", response_model=PinStatusOut)
@@ -83,6 +89,7 @@ def pin_setup(
     request: Request,
     db: DbSession,
     user: CurrentUser,
+    session: CurrentSession,
     settings: SettingsDep,
     _csrf: None = Depends(csrf_protect),
 ) -> PinStatusOut:
@@ -95,10 +102,10 @@ def pin_setup(
         raise ApiError(403, "mfa_required", "Set up two-factor authentication before setting a PIN")
     if not pin_service.pin_is_well_formed(payload.pin):
         raise ApiError(422, "validation_error", "The PIN must be exactly 6 digits")
-    pin_service.set_pin(db, user, payload.pin)
+    pin_service.set_pin(db, user, payload.pin, session_id=session.id)
     _audit(db, user, request, "auth.pin_set", detail={"reason": "setup"})
     db.commit()
-    return _status(db, user, settings)
+    return _status(db, user, settings, session.id)
 
 
 @router.post("/verify", response_model=PinStatusOut)
@@ -107,6 +114,7 @@ def pin_verify(
     request: Request,
     db: DbSession,
     user: CurrentUser,
+    session: CurrentSession,
     settings: SettingsDep,
     _csrf: None = Depends(csrf_protect),
 ) -> PinStatusOut:
@@ -130,12 +138,12 @@ def pin_verify(
             {"retry_after_seconds": retry},
             headers={"Retry-After": str(retry)},
         )
-    result = pin_service.check_pin(db, user, payload.pin)
+    result = pin_service.check_pin(db, user, payload.pin, session_id=session.id)
     if result is None:
         PIN_LIMITER.reset(f"pin-ip:{ip}", f"pin-user:{user.id}")
         _audit(db, user, request, "auth.pin_verified")
         db.commit()
-        return _status(db, user, settings)
+        return _status(db, user, settings, session.id)
     PIN_LIMITER.hit(f"pin-ip:{ip}", f"pin-user:{user.id}")
     if result == "pin_not_set":
         db.commit()
@@ -162,17 +170,84 @@ def pin_change(
     request: Request,
     db: DbSession,
     user: CurrentUser,
+    session: CurrentSession,
     settings: SettingsDep,
     _csrf: None = Depends(csrf_protect),
 ) -> PinStatusOut:
-    """Replace an existing PIN after re-checking the account password; clears any lockout."""
-    if not verify_password(payload.password, user.password_hash):
-        raise ApiError(403, "invalid_credentials", "The current password is not correct")
-    if pin_service.get_pin(db, user.id) is None:
+    """Replace an existing PIN after proving the current password or the current PIN.
+
+    Either credential is enough: the account password (rechecked like setup) or the current
+    PIN. A wrong PIN goes through the same limiter and lockout as /verify, so a stolen
+    session cannot brute-force the old PIN through this endpoint; the password path does not
+    count toward the PIN lockout and still clears it on success.
+    """
+    row = pin_service.get_pin(db, user.id)
+    if row is None:
         raise ApiError(409, "pin_not_set", "No PIN is set for this account yet")
+    password_ok = payload.password is not None and verify_password(
+        payload.password, user.password_hash
+    )
+    if not password_ok and payload.old_pin is None:
+        if payload.password is None:
+            raise ApiError(
+                422,
+                "validation_error",
+                "Provide the current account password or the current PIN",
+            )
+        raise ApiError(403, "invalid_credentials", "The current password is not correct")
+    if not password_ok and payload.old_pin is not None:
+        ip = client_ip(request)
+        allowed, retry = PIN_LIMITER.check(f"pin-ip:{ip}", f"pin-user:{user.id}")
+        if not allowed:
+            _audit(
+                db,
+                user,
+                request,
+                "auth.pin_failed",
+                outcome="denied",
+                detail={"reason": "rate_limited"},
+            )
+            db.commit()
+            raise ApiError(
+                429,
+                "rate_limited",
+                "Too many PIN attempts; slow down",
+                {"retry_after_seconds": retry},
+                headers={"Retry-After": str(retry)},
+            )
+        result = pin_service.check_pin(db, user, payload.old_pin, session_id=session.id)
+        if result is not None:
+            PIN_LIMITER.hit(f"pin-ip:{ip}", f"pin-user:{user.id}")
+            if result == "pin_locked":
+                row = pin_service.get_pin(db, user.id)
+                _audit(
+                    db,
+                    user,
+                    request,
+                    "auth.pin_failed",
+                    outcome="denied",
+                    detail={"reason": "locked"},
+                )
+                db.commit()
+                raise (
+                    _locked_error(row)
+                    if row is not None
+                    else ApiError(423, "pin_locked", "Too many wrong PIN attempts; try again later")
+                )
+            _audit(
+                db,
+                user,
+                request,
+                "auth.pin_failed",
+                outcome="denied",
+                detail={"reason": "pin_incorrect"},
+            )
+            db.commit()
+            raise ApiError(403, "pin_incorrect", "That PIN is not correct")
+        PIN_LIMITER.reset(f"pin-ip:{ip}", f"pin-user:{user.id}")
     if not pin_service.pin_is_well_formed(payload.pin):
         raise ApiError(422, "validation_error", "The PIN must be exactly 6 digits")
-    pin_service.set_pin(db, user, payload.pin)
+    pin_service.set_pin(db, user, payload.pin, session_id=session.id)
     _audit(db, user, request, "auth.pin_changed", detail={"reason": "change"})
     db.commit()
-    return _status(db, user, settings)
+    return _status(db, user, settings, session.id)

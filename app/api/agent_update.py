@@ -15,7 +15,7 @@ from fastapi import APIRouter, Header, Request, Response
 
 from ..deps import DbSession, SettingsDep
 from ..errors import ApiError
-from ..services import agent_bundle
+from ..services import agent_bundle, agent_signing
 from .bootstrap import json_object, token_from_request
 from .heartbeat import _authenticate
 
@@ -44,6 +44,14 @@ async def agent_update(
             "agent_bundle_unavailable",
             "This panel deployment has no agent tree to serve.",
         ) from None
+    try:
+        signature = agent_signing.sign(bundle.data, settings)
+    except agent_signing.AgentSigningError:
+        raise ApiError(
+            503,
+            "agent_signing_unavailable",
+            "This panel has no usable agent-signing key.",
+        ) from None
     return Response(
         content=bundle.data,
         media_type="application/gzip",
@@ -51,5 +59,6 @@ async def agent_update(
             "Cache-Control": "no-store",
             "X-TunnelGate-Agent-Version": bundle.version,
             "X-TunnelGate-Agent-Sha256": bundle.sha256,
+            "X-TunnelGate-Agent-Signature": signature,
         },
     )

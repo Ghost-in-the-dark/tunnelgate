@@ -42,7 +42,8 @@ so a fresh clone with no build serves an empty shell. Rebuild after any change u
 
 `scripts/dev.sh` exports `TUNNELGATE_DATA_DIR` (default `./data`) and
 `TUNNELGATE_ADMIN_PASSWORD` (default `admin-changeme-now`), then runs
-`uvicorn app.main:app --host 127.0.0.1 --port <port> --reload`. Both variables are overridable
+`uvicorn app.main:app --host 127.0.0.1 --port <port> --reload --ws-per-message-deflate False`.
+Both variables are overridable
 from the environment, so `TUNNELGATE_ADMIN_PASSWORD=... ./scripts/dev.sh` wins. The development
 default `proxy_driver` is `none`, so routers are reachable at `http://127.0.0.1:<tunnel_port>`
 without nginx.

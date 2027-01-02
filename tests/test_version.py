@@ -25,13 +25,36 @@ CHANGELOG = REPO / "CHANGELOG.md"
 README = REPO / "README.md"
 DOCS = REPO / "docs"
 
-SEMVER = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
+# A beta build of an already released version carries a `-rN` suffix (for example
+# `1.11.5-r1`) and is published as a pre-release tag. The suffix is part of the version
+# string in all four files and in every documented pin.
+BETA_SUFFIX = r"(?:-r\d+)?"
+SEMVER = re.compile(
+    r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?P<beta>-r(?P<revision>\d+))?$"
+)
 
 # Every way the documents pin a release. `--ref` is both installers' and the updater's flag;
 # the raw.githubusercontent URL and the git checkout in the manual upgrade name the tag directly.
-PINNED_REF = re.compile(r"--ref\s+v(?P<tag>\d+\.\d+\.\d+)")
-PINNED_URL = re.compile(r"/v(?P<tag>\d+\.\d+\.\d+)/scripts/")
-PINNED_CHECKOUT = re.compile(r"checkout\s+v(?P<tag>\d+\.\d+\.\d+)")
+PINNED_REF = re.compile(rf"--ref\s+v(?P<tag>\d+\.\d+\.\d+{BETA_SUFFIX})")
+PINNED_URL = re.compile(rf"/v(?P<tag>\d+\.\d+\.\d+{BETA_SUFFIX})/scripts/")
+PINNED_CHECKOUT = re.compile(rf"checkout\s+v(?P<tag>\d+\.\d+\.\d+{BETA_SUFFIX})")
+
+
+def _version_key(version: str) -> tuple[int, int, int, int]:
+    """Sort key: a -rN build sorts as a later revision of its base version.
+
+    `1.11.5-r1` is published after `1.11.5` (it carries fixes to that release), so the
+    changelog lists it above it; the revision number orders r2 above r1.
+    """
+    match = SEMVER.match(version)
+    assert match, f"not a release version: {version!r}"
+    revision = int(match.group("revision")) if match.group("revision") else 0
+    return (
+        int(match.group("major")),
+        int(match.group("minor")),
+        int(match.group("patch")),
+        revision if match.group("beta") else -1,
+    )
 
 
 def _app_version() -> str:
@@ -136,7 +159,7 @@ def test_changelog_has_no_unreleased_placeholder() -> None:
 def test_every_released_version_appears_in_the_tag_order() -> None:
     versions = [version for version, _date, _line in _changelog_sections()]
     assert len(set(versions)) == len(versions), f"duplicate changelog section: {versions}"
-    keys = [tuple(int(part) for part in SEMVER.match(v).groups()) for v in versions]
+    keys = [_version_key(v) for v in versions]
     assert keys == sorted(keys, reverse=True), f"changelog sections are out of order: {versions}"
 
 
@@ -169,7 +192,9 @@ def test_every_script_the_documents_pipe_is_published_at_that_tag() -> None:
         assert (REPO / name).is_file(), f"{name} is piped by the docs but missing from the tree"
     for document in (README, DOCS / "README.md", DOCS / "INSTALL_SERVER.md"):
         text = document.read_text()
-        for match in re.finditer(r"tunnelgate/(?:main|v\d+\.\d+\.\d+)(/scripts/[\w.-]+\.sh)", text):
+        for match in re.finditer(
+            rf"tunnelgate/(?:main|v\d+\.\d+\.\d+{BETA_SUFFIX})(/scripts/[\w.-]+\.sh)", text
+        ):
             relative = match.group(1).lstrip("/")
             assert (REPO / relative).is_file(), (
                 f"{document.name} pipes {relative}, which is not in the tree"

@@ -16,7 +16,7 @@ import pytest
 
 from app.config import get_settings, utcnow
 from app.db import session_scope
-from app.models import AuditLog, RouterGrant, User, UserPin, UserTotp
+from app.models import AuditLog, RouterGrant, User, UserPin, UserPinPass, UserTotp
 from app.security import encrypt_secret, hash_password
 from app.services import mfa as mfa_service
 from tests.conftest import (
@@ -185,9 +185,7 @@ def test_verify_reports_no_pin_set_when_mfa_is_enrolled_without_one(admin_client
 def test_verify_refuses_the_wrong_pin_then_accepts_the_right_one(admin_client):
     _enable_totp_via_api(admin_client)
     assert _set_pin_via_api(admin_client, pin="654321").status_code == 200
-    with session_scope() as s:
-        row = s.get(UserPin, admin_client.user["id"])
-        row.last_verified_at = utcnow() - timedelta(seconds=3600)
+    _age_passes(admin_client.user["id"], 3600)
     assert admin_client.get("/api/auth/pin").json()["recently_verified"] is False
 
     wrong = admin_client.post("/api/auth/pin/verify", json={"pin": "000000"})
@@ -296,6 +294,45 @@ def test_change_refuses_an_account_without_a_pin(admin_client):
     assert r.json()["error"]["code"] == "pin_not_set"
 
 
+def test_change_accepts_the_current_pin_instead_of_the_password(admin_client):
+    _enable_totp_via_api(admin_client)
+    assert _set_pin_via_api(admin_client, pin="654321").status_code == 200
+    wrong = admin_client.post("/api/auth/pin/change", json={"old_pin": "000000", "pin": "222222"})
+    assert wrong.status_code == 403
+    assert wrong.json()["error"]["code"] == "pin_incorrect"
+    ok = admin_client.post("/api/auth/pin/change", json={"old_pin": "654321", "pin": "222222"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["configured"] is True
+    assert admin_client.post("/api/auth/pin/verify", json={"pin": "654321"}).status_code == 403
+    assert admin_client.post("/api/auth/pin/verify", json={"pin": "222222"}).status_code == 200
+    rows = _audit("auth.pin_changed")
+    assert len(rows) == 1
+    assert json.loads(rows[0].detail)["reason"] == "change"
+    # A wrong old PIN is audited as a failed PIN attempt and counts toward the lockout.
+    failed = _audit("auth.pin_failed")
+    assert any(json.loads(row.detail).get("reason") == "pin_incorrect" for row in failed)
+
+
+def test_change_without_password_or_old_pin_is_refused(admin_client):
+    _enable_totp_via_api(admin_client)
+    assert _set_pin_via_api(admin_client, pin="654321").status_code == 200
+    r = admin_client.post("/api/auth/pin/change", json={"pin": "222222"})
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "validation_error"
+    # The PIN cannot be changed by the request alone: it still has the old one.
+    assert admin_client.post("/api/auth/pin/verify", json={"pin": "654321"}).status_code == 200
+
+
+def test_change_with_a_wrong_old_pin_locks_after_five_attempts(admin_client):
+    _enable_totp_via_api(admin_client)
+    assert _set_pin_via_api(admin_client, pin="654321").status_code == 200
+    for _ in range(5):
+        r = admin_client.post("/api/auth/pin/change", json={"old_pin": "000000", "pin": "222222"})
+    assert r.status_code == 423, r.text
+    assert r.json()["error"]["code"] == "pin_locked"
+    assert admin_client.get("/api/auth/pin").json()["locked"] is True
+
+
 def test_change_clears_an_existing_lockout(admin_client):
     _enable_totp_via_api(admin_client)
     assert _set_pin_via_api(admin_client, pin="654321").status_code == 200
@@ -308,6 +345,16 @@ def test_change_clears_an_existing_lockout(admin_client):
     assert r.status_code == 200, r.text
     assert admin_client.get("/api/auth/pin").json()["locked"] is False
     assert admin_client.post("/api/auth/pin/verify", json={"pin": "222222"}).status_code == 200
+
+
+def _age_passes(user_id: int, seconds_ago: int) -> None:
+    """Age (or set, with seconds_ago <= 0) every session pass of the account by N seconds."""
+    from app.config import utcnow as now
+
+    with session_scope() as s:
+        rows = s.query(UserPinPass).filter(UserPinPass.user_id == user_id).all()
+        for row in rows:
+            row.verified_at = now() - timedelta(seconds=seconds_ago)
 
 
 # =========================================================================== gate
@@ -639,6 +686,8 @@ def _age_pin(user_id: int, seconds_ago: int) -> None:
 
     with session_scope() as s:
         s.get(UserPin, user_id).last_verified_at = utcnow() - timedelta(seconds=seconds_ago)
+        for row in s.query(UserPinPass).filter(UserPinPass.user_id == user_id).all():
+            row.verified_at = utcnow() - timedelta(seconds=seconds_ago)
 
 
 def test_pin_reuse_seconds_defaults_to_60_and_is_exposed(settings, admin_client):
@@ -725,3 +774,69 @@ def test_the_default_window_still_refuses_the_same_age(client, api, settings):
     _age_pin(user_id, 300)
     assert client.get("/api/auth/pin").json()["recently_verified"] is False
     _assert_plain_401(_gate(client, created["id"]))
+
+
+# ======================================================== per-session reuse window
+def test_a_second_session_of_the_same_account_does_not_inherit_the_open_pin(client, api, settings):
+    """A stolen or second panel cookie must not ride the owner's verified PIN."""
+    from fastapi.testclient import TestClient
+
+    from tests.conftest import mint_session
+
+    created = api.create_router("Two Sessions")
+    user_id = _user("two-sessions", role="viewer")
+    _grant(user_id, created["id"])
+    _login(client, "two-sessions")
+    provision_pin_mfa(user_id, recent=True)
+    assert _gate(client, created["id"]).status_code == 200
+
+    with TestClient(client.app) as other:
+        mint_session(other, "two-sessions")
+        _assert_plain_401(_gate(other, created["id"]))
+        assert other.get("/api/auth/pin").json()["recently_verified"] is False
+        # Verifying on the second session opens only that session's window.
+        assert other.post("/api/auth/pin/verify", json={"pin": "123456"}).status_code == 200
+        assert _gate(other, created["id"]).status_code == 200
+    # The first session's window must not have been extended by the second one; aging the
+    # first session's own pass still closes it.
+    _age_passes(user_id, 3600)
+    _assert_plain_401(_gate(client, created["id"]))
+
+
+def test_verify_on_one_session_leaves_the_other_session_closed(client, api, settings):
+    from fastapi.testclient import TestClient
+
+    from tests.conftest import mint_session
+
+    created = api.create_router("One Of Two")
+    user_id = _user("one-of-two", role="viewer")
+    _grant(user_id, created["id"])
+    _login(client, "one-of-two")
+    provision_pin_mfa(user_id, recent=False)
+    assert client.post("/api/auth/pin/verify", json={"pin": "123456"}).status_code == 200
+    assert _gate(client, created["id"]).status_code == 200
+    with TestClient(client.app) as other:
+        mint_session(other, "one-of-two")
+        _assert_plain_401(_gate(other, created["id"]))
+
+
+def test_changing_the_pin_closes_other_sessions_windows(client, api, settings):
+    from fastapi.testclient import TestClient
+
+    from tests.conftest import mint_session
+
+    created = api.create_router("Change Closes")
+    user_id = _user("change-closes", role="viewer")
+    _grant(user_id, created["id"])
+    _login(client, "change-closes")
+    provision_pin_mfa(user_id, recent=True)
+    with TestClient(client.app) as other:
+        mint_session(other, "change-closes")
+        assert other.get("/api/auth/pin").json()["recently_verified"] is False
+    r = client.post("/api/auth/pin/change", json={"password": USER_PASSWORD, "pin": "222222"})
+    assert r.status_code == 200, r.text
+    # The session that changed the PIN gets the fresh window; other sessions do not.
+    assert _gate(client, created["id"]).status_code == 200
+    with TestClient(client.app) as other:
+        mint_session(other, "change-closes")
+        _assert_plain_401(_gate(other, created["id"]))

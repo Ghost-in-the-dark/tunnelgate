@@ -56,4 +56,5 @@ exec python -m uvicorn app.main:app \
     --host "${PANEL_BIND_ADDRESS}" \
     --port "${TUNNELGATE_PORT:-8080}" \
     --proxy-headers \
-    --forwarded-allow-ips "${FORWARDED_ALLOW_IPS}"
+    --forwarded-allow-ips "${FORWARDED_ALLOW_IPS}" \
+    --ws-per-message-deflate False

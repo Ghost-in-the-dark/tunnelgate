@@ -11,9 +11,10 @@
 #   * consume the console key registration delivered in the response: when the serial in
 #     UCI is behind the serial shipped by the panel, rewrite the tunnelgate-console line in
 #     /etc/dropbear/authorized_keys, bump the stored serial and report console_installed;
-#   * self-update when the panel advertises a newer agent in desired.agent_update: download a
-#     checksum-verified tar.gz bundle and atomically replace the agent's own scripts, never
-#     restarting the tunnel.
+#   * self-update when the panel advertises a newer agent in desired.agent_update: download the
+#     tar.gz bundle, verify its checksum AND its usign (Ed25519) signature against the public
+#     key pinned in UCI by the installer (agent_pubkey), then atomically replace the agent's own
+#     scripts, never restarting the tunnel.
 #
 # TLS: the panel connection is verified unless tls_verify is exactly "0" (a self-signed panel
 # certificate). Only that option adds -k / --no-check-certificate.
@@ -28,7 +29,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.4"
+CLIENT_VERSION="1.5"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -546,9 +547,33 @@ send_heartbeat() {
     post "$heartbeat_url" "$api_token" "$TMP_BODY" "$RESPONSE"
 }
 
-# self_update_agent <version> <url> <sha256>
-# Download the deterministic tar.gz bundle the panel advertises, verify the archive checksum
-# and every per-file checksum, then atomically replace this agent's own scripts. The tunnel is
+# verify_bundle_signature <bundle-file> <signature-b64> <pubkey-b64>
+# Check the bundle's usign Ed25519 signature against the public key the installer pinned.
+# Both values are base64 of the usign binary structs (public key 42 bytes,
+# signature 74 bytes); usign(1) reads those two-line files and verifies in one call.
+# Returns 0 when the signature verifies, 1 when it does not, 2 when usign is missing (or the
+# scratch directory cannot be made) - the caller decides whether that is acceptable. Prints nothing.
+verify_bundle_signature() {
+    _vb_file=$1
+    _vb_sig=$2
+    _vb_pub=$3
+    command -v usign >/dev/null 2>&1 || return 2
+    _vb_dir=$(mktemp -d "${TMPDIR:-/tmp}/tunnelgate-usign.$$.XXXXXX" 2>/dev/null) || return 2
+    chmod 0700 "$_vb_dir" 2>/dev/null
+    printf 'untrusted comment: public key\n%s\n' "$_vb_pub" >"$_vb_dir/pub"
+    printf 'untrusted comment: signed by key\n%s\n' "$_vb_sig" >"$_vb_dir/sig"
+    if usign -V -q -m "$_vb_file" -p "$_vb_dir/pub" -x "$_vb_dir/sig" >/dev/null 2>&1; then
+        rm -rf "$_vb_dir" 2>/dev/null
+        return 0
+    fi
+    rm -rf "$_vb_dir" 2>/dev/null
+    return 1
+}
+
+# self_update_agent <version> <url> <sha256> <signature>
+# Download the deterministic tar.gz bundle the panel advertises, verify the archive checksum,
+# the usign signature against the pinned agent_pubkey, and every per-file checksum, then
+# atomically replace this agent's own scripts. The tunnel is
 # deliberately left alone: /usr/bin/ssh-loop is replaced on disk and picked up on the next
 # reconnect, and the procd heartbeat loop re-executes /usr/bin/tunnelgate-heartbeat every 60 s,
 # so an upgrade never drops a live session. Any failure leaves the old files in place.
@@ -556,6 +581,7 @@ self_update_agent() {
     _su_version=$1
     _su_url=$2
     _su_sha=$3
+    _su_sig=$4
     if [ "$_su_version" = "$CLIENT_VERSION" ]; then
         return 0
     fi
@@ -580,6 +606,25 @@ self_update_agent() {
     _su_actual=$(sha256sum "$_su_work/bundle.tgz" 2>/dev/null | awk '{print $1}')
     if [ "$_su_actual" != "$_su_sha" ]; then
         log "agent update failed: bundle checksum mismatch (expected $_su_sha, got $_su_actual)"
+        return 0
+    fi
+    if [ -z "$_su_sig" ]; then
+        log "agent update failed: the panel did not sign the bundle"
+        return 0
+    fi
+    _su_pub=$(cfg_get agent_pubkey)
+    if [ -z "$_su_pub" ]; then
+        log "agent update failed: no agent_pubkey pinned in UCI (reinstall the agent to pin the signing key)"
+        return 0
+    fi
+    _su_sig_rc=0
+    verify_bundle_signature "$_su_work/bundle.tgz" "$_su_sig" "$_su_pub" || _su_sig_rc=$?
+    if [ "$_su_sig_rc" = "2" ]; then
+        log "agent update failed: bundle signature could not be verified (usign is not installed)"
+        return 0
+    fi
+    if [ "$_su_sig_rc" != "0" ]; then
+        log "agent update failed: bundle signature does not match the pinned agent key"
         return 0
     fi
     if ! tar -tzf "$_su_work/bundle.tgz" >"$_su_work/entries" 2>/dev/null; then
@@ -877,10 +922,11 @@ fi
 desired_agent_version=$(json_get desired.agent_update.version "$RESPONSE")
 desired_agent_url=$(json_get desired.agent_update.url "$RESPONSE")
 desired_agent_sha=$(json_get desired.agent_update.sha256 "$RESPONSE")
+desired_agent_sig=$(json_get desired.agent_update.signature "$RESPONSE")
 if [ -n "$desired_agent_version" ] && [ -n "$desired_agent_url" ] && [ -n "$desired_agent_sha" ]; then
     case "$desired_agent_url" in
     http://* | https://*)
-        self_update_agent "$desired_agent_version" "$desired_agent_url" "$desired_agent_sha"
+        self_update_agent "$desired_agent_version" "$desired_agent_url" "$desired_agent_sha" "$desired_agent_sig"
         ;;
     *) log "ignoring desired agent_update URL '$desired_agent_url': not an http(s) URL" ;;
     esac

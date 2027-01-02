@@ -27,7 +27,9 @@ ADMIN_PASSWORD = "admin-t3st-pass"
 PROVISIONED_TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 
 
-def provision_pin_mfa(user_id: int, *, pin: str = "123456", recent: bool = True) -> None:
+def provision_pin_mfa(
+    user_id: int, *, pin: str = "123456", recent: bool = True, session_ids: list[str] | None = None
+) -> None:
     """Give an existing account an enabled TOTP row and a PIN row without using the API.
 
     The PIN/MFA gate requires an enrolled second factor and a recently verified PIN to open a
@@ -39,7 +41,7 @@ def provision_pin_mfa(user_id: int, *, pin: str = "123456", recent: bool = True)
     from datetime import timedelta
 
     from app.config import utcnow
-    from app.models import UserPin, UserTotp
+    from app.models import UserPin, UserPinPass, UserTotp
     from app.security import encrypt_secret
 
     with session_scope() as s:
@@ -62,6 +64,31 @@ def provision_pin_mfa(user_id: int, *, pin: str = "123456", recent: bool = True)
             row.last_verified_at = utcnow() - timedelta(seconds=3600)
         row.failed_attempts = 0
         row.locked_until = None
+        # The reuse window is per panel session now: without explicit session_ids, give every
+        # live session of the account a pass row (when 'recent') so an existing test that
+        # logs in first and provisions afterwards behaves like the session that proved the
+        # PIN. A test that exercises the per-session rule passes the ids it means.
+        from app.models import PanelSession
+
+        if session_ids is None and recent:
+            session_ids = [
+                sid
+                for (sid,) in s.query(PanelSession.id).filter(
+                    PanelSession.user_id == user_id,
+                    PanelSession.revoked_at.is_(None),
+                    PanelSession.expires_at > utcnow(),
+                )
+            ]
+        for session_id in session_ids or []:
+            existing = s.get(UserPinPass, (user_id, session_id))
+            if existing is None:
+                s.add(
+                    UserPinPass(
+                        user_id=user_id,
+                        session_id=session_id,
+                        verified_at=utcnow() if recent else utcnow() - timedelta(seconds=3600),
+                    )
+                )
         s.flush()
 
 
@@ -154,15 +181,15 @@ def mint_session(client: TestClient, username: str = "admin"):
     with session_scope() as s:
         user = s.query(User).filter_by(username=username).one_or_none()
         assert user is not None, f"no such user: {username}"
-        s.add(
-            PanelSession(
-                user_id=user.id,
-                token_hash=hash_token(token),
-                csrf_token=csrf_token,
-                expires_at=utcnow().replace(year=utcnow().year + 1),
-            )
+        sess = PanelSession(
+            user_id=user.id,
+            token_hash=hash_token(token),
+            csrf_token=csrf_token,
+            expires_at=utcnow().replace(year=utcnow().year + 1),
         )
+        s.add(sess)
         s.flush()
+        session_id = sess.id
         s.expunge(user)
     settings = get_settings()
     # Same domain/path the login response would carry, so a later login that rewrites the
@@ -171,7 +198,20 @@ def mint_session(client: TestClient, username: str = "admin"):
     _set_client_cookie(client, settings.csrf_cookie_name, csrf_token)
     client.headers[settings.csrf_header] = csrf_token
     client.csrf_token = csrf_token  # type: ignore[attr-defined]
+    client.session_id = session_id  # type: ignore[attr-defined]
     return user
+
+
+def current_session_id(client: TestClient) -> str | None:
+    """The panel session id behind the client's tg_session cookie, if it holds one."""
+    from app.models import PanelSession
+    from app.security import hash_token
+
+    token = _cookie_value(client, get_settings().cookie_name)
+    if not token:
+        return None
+    with session_scope() as s:
+        return s.query(PanelSession.id).filter_by(token_hash=hash_token(token)).scalar_one_or_none()
 
 
 def login_and_enrol(client: TestClient, username: str, password: str, *, enrol: bool = True):

@@ -717,6 +717,23 @@ def test_the_tls_line_is_a_shell_assignment_next_to_the_others(settings) -> None
     assert "TG_OS_TYPE=" in header
 
 
+def test_the_installer_header_pins_the_agent_signing_public_key(settings) -> None:
+    """The router pins the panel's agent-signing public key at install time.
+
+    It is a shell assignment in the injected block, next to the other values, and it is the
+    usign Ed25519 public key (42-byte struct, base64) that every self-update is checked
+    against. The header stays within the window the sentinel test allows.
+    """
+    from app.services import agent_signing
+
+    header = _rendered_header(True, settings)
+    lines = [ln for ln in header.splitlines() if ln.startswith("TG_AGENT_PUBKEY=")]
+    assert len(lines) == 1
+    value = lines[0].split("=", 1)[1].strip("'")
+    assert value == agent_signing.public_key_b64(settings)
+    assert agent_signing.parse_pubkey(value)  # a valid 42-byte 'Ed' key struct
+
+
 def test_the_served_script_starts_with_the_shebang_then_the_sentinel(settings) -> None:
     """Line 1 must be the shebang and line 2 the installer's own identifying comment.
 

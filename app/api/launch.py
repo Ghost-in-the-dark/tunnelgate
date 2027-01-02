@@ -148,7 +148,9 @@ def mint_launch_ticket(
     # operator has to have MFA enrolled, a PIN set and a recent PIN entry first. A browser is
     # sent to the panel's /pin page, which returns here with the same router and next; an API
     # caller gets a 403 with the code it can act on.
-    pin_problem = pin_requirement(db, user, reuse_seconds=settings.pin_reuse_seconds)
+    pin_problem = pin_requirement(
+        db, user, reuse_seconds=settings.pin_reuse_seconds, session_id=session.id
+    )
     if pin_problem is not None:
         if _prefers_html(request):
             return _redirect(panel_pin_url(settings, item.slug, destination, pin_problem))

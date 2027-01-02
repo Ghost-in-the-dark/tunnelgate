@@ -14,7 +14,7 @@ import io
 import tarfile
 
 from app.models import Router
-from app.services import agent_bundle
+from app.services import agent_bundle, agent_signing
 
 
 def _basic(token: str) -> dict[str, str]:
@@ -80,7 +80,11 @@ def test_heartbeat_offers_an_update_to_an_older_agent(api, client):
     update = r.json()["desired"]["agent_update"]
     assert update["version"] == agent_bundle.agent_version()
     assert update["url"].endswith(f"/api/v1/routers/{installed['id']}/agent-update")
-    assert update["sha256"] == agent_bundle.build_agent_bundle().sha256
+    bundle = agent_bundle.build_agent_bundle()
+    assert update["sha256"] == bundle.sha256
+    assert agent_signing.verify(
+        bundle.data, update["signature"], agent_signing.existing_public_key()
+    )
 
 
 def test_heartbeat_does_not_offer_an_update_to_a_current_agent(api, client):
@@ -118,6 +122,11 @@ def test_agent_update_endpoint_serves_the_bundle_with_the_router_token(api, clie
     assert r.content == bundle.data
     assert r.headers["x-tunnelgate-agent-version"] == bundle.version
     assert r.headers["x-tunnelgate-agent-sha256"] == bundle.sha256
+    assert agent_signing.verify(
+        r.content,
+        r.headers["x-tunnelgate-agent-signature"],
+        agent_signing.existing_public_key(),
+    )
 
 
 def test_agent_update_endpoint_accepts_the_header_token(api, client):

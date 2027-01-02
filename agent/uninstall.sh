@@ -50,8 +50,8 @@ TunnelGate router agent uninstaller.
 
   Usage: tunnelgate-uninstall [--purge] [--dry-run]
 
-    --purge      also remove openssh-client, openssh-keygen, openssh-client-utils and the
-                 dedicated console user
+    --purge      also remove openssh-client, openssh-keygen, openssh-client-utils, usign (when
+                 this installer added it) and the dedicated console user
     --dry-run    print what would be removed, change nothing
 
   Requires root. Removes the init script, the UCI config, the supervisor scripts, the state
@@ -182,6 +182,26 @@ delete_files() {
     rm -f "$SELF_BIN"
 }
 
+delete_usign() {
+    # Only removes usign when THIS installer installed it (installer_usign=1 in UCI), and only
+    # when no other TunnelGate agent still needs it; best effort like delete_package.
+    _installed=$(cfg_get installer_usign)
+    [ "$_installed" = "1" ] || return 0
+    if [ "$DRY_RUN" = "1" ]; then
+        log "dry-run: would remove usign"
+        return 0
+    fi
+    if command -v apk >/dev/null 2>&1; then
+        log "removing usign via apk"
+        apk del usign >/dev/null 2>&1 || log "warning: apk could not remove usign"
+    elif command -v opkg >/dev/null 2>&1; then
+        log "removing usign via opkg"
+        opkg remove usign >/dev/null 2>&1 || log "warning: opkg could not remove usign"
+    else
+        log "no apk or opkg found; leaving usign in place"
+    fi
+}
+
 delete_package() {
     # Best effort, one package at a time: a package that was never installed is not an error,
     # and a failed removal is logged instead of aborting the purge halfway through.
@@ -211,6 +231,9 @@ main() {
     stop_service
     delete_console_key
     delete_console_user
+    if [ "$PURGE" = "1" ]; then
+        delete_usign
+    fi
     delete_files
     if [ "$PURGE" = "1" ]; then
         delete_package

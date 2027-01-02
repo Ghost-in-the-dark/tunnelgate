@@ -24,7 +24,7 @@ bootstrap flow, or anything in `app/security.py`.
 | A1 | Internet scanner | Reach a router's LuCI | Nothing listens on a public port; listeners are `127.0.0.1` by default; nginx requires a panel session. Setting a non-loopback tunnel address deliberately gives this up for the network that can route to it, unless the firewall rule is added - see [When the tunnel address is not loopback](#when-the-tunnel-address-is-not-loopback) |
 | A2 | Someone who steals an install command (shoulder-surf, chat log) | Onboard a rogue router / hijack a router slot | Token single use, 15 min, hashed at rest, bound to one router row; unconsumed tokens are invalidated on rotate |
 | A3 | Compromised **router** | Pivot into the VPS, reach other routers | Tunnel key is a `permitlisten`-only key: no shell, no pty, no local forwarding, no agent forwarding; sshd `Match user tunnelgate` additionally enforces `ForceCommand /bin/false`, `PermitOpen none`, `GatewayPorts no`, and `AllowTcpForwarding remote` only |
-| A4 | Compromised **VPS panel** (RCE in the app) | Steal keys that grant access to routers | Tunnel private keys are never stored at all; console private keys are AES-GCM sealed and only unsealed per handshake (an RCE with the master key can still decrypt them - documented limitation) |
+| A4 | Compromised **VPS panel** (RCE in the app) | Steal keys that grant access to routers | Tunnel private keys are never stored at all; console private keys are AES-GCM sealed and only unsealed per handshake (an RCE with the master key can still decrypt them - documented limitation). The panel **cannot** push an arbitrary agent bundle: the router verifies a usign Ed25519 signature made with the agent-signing key whose public half was pinned into UCI at install time, and a compromised panel that lacks the key (or only rewrites `desired.agent_update` / the bundle) cannot sign its own bytes |
 | A5 | Panel user without rights | Touch routers they should not | RBAC (`viewer` cannot create/rotate/delete or open a console); audit of every mutation |
 | A6 | Panel user tampering with another router's URL | Access a router they were not authorised for | The `router_id` is injected by nginx from the matched `server` block, never taken from the request |
 | A7 | CSRF from a malicious site | Perform panel mutations with the operator's cookie | Double submit on every mutating request: `X-CSRF-Token` header **and** the `tg_csrf` cookie, which must agree with each other and with the session row (`app/deps.py:csrf_protect`) + `SameSite=Lax` session cookie |
@@ -203,9 +203,10 @@ or reinstall the routers that should move, so the grant, the vhost and the `-R` 
 |---|---|---|---|---|
 | Router tunnel ed25519 | at exchange | **never** (only the public half) | rotate-key | immediately after the exchange response is serialised |
 | Router console ed25519 | at bootstrap exchange (backfilled on the next heartbeat) | private half AES-256-GCM sealed in `routers.console_key_sealed`; public half in `console_public_key` | rotate-key | re-sealed on rotation |
-| Panel session | at login | SHA-256 hash + CSRF token in `panel_sessions` | logout / TTL / password change | row deleted |
+| Panel session | at login | SHA-256 hash + CSRF token in `panel_sessions` | logout / TTL / password change / `POST /api/auth/remember` (rotates both) / revoked by its owner in Settings | row revoked (`revoked_at`) |
 | Bootstrap token | at create/rotate/script | SHA-256 only | new token invalidates the old | row kept for audit, marked used |
 | VPS host key | at VPS install | `/etc/ssh/ssh_host_ed25519_key` | never (pin it) | - |
+| Agent-bundle signing key | on first install script rendered (or first agent update offered) | private half in `<data_dir>/agent-signing.key` (0600); public half pinned into each router as `tunnelgate.main.agent_pubkey` | delete the key pair and re-run the installer on each router to pin a new key | old key pair removed from the data directory |
 
 ### Console key material
 
@@ -273,14 +274,15 @@ while the UI still reported "ready".
 
 ## 6. Panel authentication
 
-* **Passwords**: scrypt `n=2^14, r=8, p=1`, 16-byte salt, self-describing format
-  `scrypt$n$r$p$salt$hash`. Constant-time comparison. Minimum 12 characters, no leading or
+* **Passwords**: scrypt `n=2^16, r=8, p=1` (64 MiB working memory, ~0.23 s per hash), 16-byte
+  salt, self-describing format `scrypt$n$r$p$salt$hash`. The same helper hashes PINs. Constant-time comparison. Minimum 12 characters, no leading or
   trailing whitespace, not the username, at least two of letters/digits/symbols, and a small
   built-in list of common passwords is refused on creation and change. Existing hashes keep
-  working at login regardless of the rules in force when they were set.
-  *Limitation*: scrypt at these parameters is not memory-hard enough to make an offline attack
-  on a leaked hash expensive. If your threat model includes DB exfiltration, raise
-  `SCRYPT_N` (cost: ~0.5 s per login) or switch to Argon2id.
+  working at login regardless of the rules in force when they were set, and older `n=2^14`
+  hashes still verify because the parameters travel in the hash string.
+  *Limitation*: scrypt at these parameters is costly after a DB leak but is still weaker than
+  Argon2id at equal wall-clock time; the `maxmem` limit is derived from the parameters and
+  bounded (`SCRYPT_MAX_N/R/P`) so a corrupted row cannot request unbounded memory.
 * **Sessions**: opaque 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie; the DB stores only
   its SHA-256. Server-side revocation is immediate (logout, password change, admin action).
   `Secure` is set when the request arrived over HTTPS from a trusted proxy (the normal case
@@ -293,7 +295,11 @@ while the UI still reported "ready".
   on top of the panel session, not a second sign-in: the session still authenticates the
   caller, the PIN is re-asked after the configured reuse window (`TUNNELGATE_PIN_REUSE_SECONDS`,
   60 s by default, `0` asks every time, capped at 3600), and the hash is scrypt like a
-  password (`user_pins.pin_hash`). The account must have MFA enrolled before a PIN can be
+  password (`user_pins.pin_hash`). **The reuse window is per panel session** (`user_pin_passes`,
+  `user_id + session_id`): a second session of the same account - a stolen cookie, another
+  browser - has to enter the PIN again instead of inheriting the open window, and changing the
+  PIN closes every other session's window. Rows whose session is revoked or expired are pruned.
+  The account must have MFA enrolled before a PIN can be
   set (`403 mfa_required`), and the three enforcement points - `GET /__tg/auth`, `GET
   /__tg/launch` and `POST /api/v1/routers/{id}/console/start` - share one rule
   (`pin_requirement`): MFA first, then PIN exists, then recent/locked. Five consecutive wrong
@@ -526,6 +532,18 @@ attacker can make the browser fetch but not execute.
   `ReadWritePaths` limited to the data directory.
 * Docker image: non-root user, no build tools in the runtime layer, healthcheck on
   `/api/v1/health`.
+* **Agent updates are signed, not just checksummed.** `desired.agent_update` carries `sha256`
+  *and* `signature` (base64 usign Ed25519 signature over the exact bundle bytes), and
+  `X-TunnelGate-Agent-Signature` repeats it on the download. The signing key is generated on
+  first use in `<data_dir>/agent-signing.key` (0600, Ed25519, usign key format); its public
+  half is injected into every install script as `TG_AGENT_PUBKEY` and written to
+  `tunnelgate.main.agent_pubkey`. The heartbeat refuses the update unless `usign -V` accepts
+  the signature against that pinned key, and logs `bundle signature does not match the pinned
+  agent key`, `the panel did not sign the bundle`, `no agent_pubkey pinned in UCI` or `usign is
+  not installed` otherwise. A checksum alone proved only that the bytes matched what the panel
+  *said* it shipped - a compromised panel could sign nothing, so the pin breaks the
+  panel-to-router trust link. The installer installs `usign` best effort and records it in
+  `tunnelgate.main.installer_usign` so the uninstaller's `--purge` can remove it.
 * **Installer integrity is pinned on the router.** Every install command carries `H`, the
   SHA-256 of the exact rendered installer the panel serves for that token (computed from the
   same bytes: token, OS, agent endpoint, agent version). Before `sh "$F"` runs, the router
@@ -543,6 +561,29 @@ attacker can make the browser fetch but not execute.
   page, and installing anything is still a deliberate `scripts/update.sh` run by an operator.
   `TUNNELGATE_CHECK_FOR_UPDATES=0` turns the lookup off (air-gapped panels), and
   `TUNNELGATE_UPDATE_CHECK_URL` points it at a mirror; neither is a `Settings` field.
+* **WebSocket compression is off.** The console WebSocket carries keystrokes, including the
+  characters typed at a password or PIN prompt, and a compressed stream is an oracle for the
+  plaintext it carries (the CRIME/BREACH shape of attack). Every shipped launcher
+  (`deploy/systemd/tunnelgate.service`, `deploy/docker/entrypoint.sh`, `scripts/dev.sh`) passes
+  `--ws-per-message-deflate False` to uvicorn, which is how uvicorn's websockets stack
+  advertises `permessage-deflate`; with compression off the server never offers the extension
+  and the browser cannot negotiate it. This is deliberately a launcher flag rather than an app
+  setting: the extension is negotiated in uvicorn's protocol handshake, below the app. A
+  launcher of your own has to pass the same flag; `app.cli doctor` does not inspect it. nginx
+  `gzip on` stays enabled - it applies to HTTP responses (HTML/JSON), not to WebSocket frames.
+
+* **The heartbeat can move the router's SSH endpoint (agent 1.3+, panel 1.8.0).**
+  `desired.ssh` carries `host`, `port`, `username`, `host_key_fingerprint` and `host_key_type`;
+  the agent adopts the new endpoint only after `ssh-keyscan` returns a host key whose SHA-256
+  fingerprint equals the one named in the payload, then rewrites `tunnelgate.main.ssh_host`,
+  `ssh_port`, `ssh_user` and the pinned `known_hosts` line and restarts the tunnel. A payload
+  with no fingerprint, a malformed one, or a key that does not match is refused and the stored
+  endpoint is kept (`ssh_host_key_pin`); an unchanged endpoint is a no-op. This is how a panel
+  whose SSH address changes re-points the fleet without re-installing routers, and it means
+  the API token's holder can nominate where the tunnel connects - but only to a host whose key
+  it already possesses or can present, because the fingerprint pin is what makes the redirect
+  fail closed. It does not let the panel change the TLS flag (see below) or push an unsigned
+  agent bundle.
 
 ### When to turn certificate verification off
 
@@ -767,6 +808,9 @@ assumption).
 - [ ] Backups include the SQLite file **and** `authorized_keys` (they must stay consistent)
 - [ ] Rotate every router key at least once after the initial rollout to prove the flow
 - [ ] Check `/api/v1/audit` for unexpected `router.exchange` rows
+- [ ] Back up `<data_dir>/agent-signing.key` **with** the database: without it the panel cannot
+      sign agent updates (`503 agent_signing_unavailable`), and restoring a different key means
+      installed routers reject every bundle until the installer is re-run on them
 - [ ] Remove the demo data (`app.cli seed-demo`) if it was ever loaded
 
 ## 10. Known limitations (security-relevant)

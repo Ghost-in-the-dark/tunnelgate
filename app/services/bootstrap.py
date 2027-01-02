@@ -23,7 +23,7 @@ from ..config import Settings, get_settings, utcnow
 from ..errors import ApiError
 from ..models import STATUS_AWAITING, BootstrapToken, Router, User
 from ..security import hash_token, new_token
-from . import agent_endpoint
+from . import agent_endpoint, agent_signing
 from . import keys as keys_service
 from . import ports as ports_service
 
@@ -331,6 +331,11 @@ def render_install_script(
     # Always emitted, never omitted when it is 1: the agent reads TG_TLS_VERIFY unconditionally,
     # so its absence would be indistinguishable from "the panel is older than this field".
     tls_verify = "1" if _tls_verifying(db, settings) else "0"
+    # The agent signing public key is pinned into the router at install time: it is the one
+    # piece of trust the panel cannot rewrite later. From now on every self-update bundle
+    # must carry an Ed25519 signature (usign format) made with the key that matches it, so a
+    # compromised panel can no longer hand out a malicious bundle with a matching checksum.
+    agent_pubkey = agent_signing.public_key_b64(settings)
     header = "\n".join(
         [
             "# --- injected by the panel ---",
@@ -338,6 +343,7 @@ def render_install_script(
             f"TG_BOOTSTRAP_TOKEN={keys_service.shell_quote(token)}",
             f"TG_OS_TYPE={keys_service.shell_quote(os_type)}",
             f"TG_TLS_VERIFY={keys_service.shell_quote(tls_verify)}",
+            f"TG_AGENT_PUBKEY={keys_service.shell_quote(agent_pubkey)}",
             "# ------------------------------",
             "",
         ]

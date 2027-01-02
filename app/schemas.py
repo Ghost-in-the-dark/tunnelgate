@@ -66,6 +66,18 @@ class RememberIn(BaseModel):
     remember: bool
 
 
+class PanelSessionOut(BaseModel):
+    """One active panel session of the signed-in account, as listed in Settings."""
+
+    id: str
+    current: bool = False
+    ip: str | None = None
+    user_agent: str | None = None
+    created_at: str | None = None
+    last_used_at: str | None = None
+    expires_at: str | None = None
+
+
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=64)
     password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
@@ -189,8 +201,12 @@ class PinSetupIn(PasswordConfirmIn):
     pin: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
-class PinChangeIn(PinSetupIn):
-    pass
+class PinChangeIn(BaseModel):
+    # Reproving identity before replacing the PIN: the account password, the current PIN,
+    # or both. At least one is required (checked in the endpoint so each has its own error).
+    pin: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    password: str | None = Field(default=None, min_length=1, max_length=256)
+    old_pin: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class PinVerifyIn(BaseModel):

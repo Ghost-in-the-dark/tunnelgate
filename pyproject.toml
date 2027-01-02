@@ -1,6 +1,6 @@
 [project]
 name = "tunnelgate"
-version = "1.11.5"
+version = "1.11.5-r1"
 description = "Centralised access gateway for OpenWrt LuCI over SSH reverse tunnels"
 requires-python = ">=3.11"
 

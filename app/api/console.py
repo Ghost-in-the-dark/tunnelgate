@@ -32,6 +32,7 @@ from ..config import utcnow
 from ..deps import (
     AdminUser,
     CsrfGuard,
+    CurrentSession,
     CurrentUser,
     DbSession,
     SettingsDep,
@@ -178,6 +179,7 @@ async def start_console(
     request: Request,
     db: DbSession,
     user: CurrentUser,
+    session: CurrentSession,
     settings: SettingsDep,
     _csrf: None = Depends(csrf_protect),
 ) -> ConsoleStartOut:
@@ -195,7 +197,9 @@ async def start_console(
     # PIN step-up for the console: MFA enrolled, PIN set, and a PIN entry within the reuse
     # window. Checked before any console key/probe work so an unverified account cannot use
     # console/start as a provisioning or existence probe.
-    pin_problem = pin_requirement(db, user, reuse_seconds=settings.pin_reuse_seconds)
+    pin_problem = pin_requirement(
+        db, user, reuse_seconds=settings.pin_reuse_seconds, session_id=session.id
+    )
     if pin_problem is not None:
         _audit_start(
             db,

@@ -594,7 +594,7 @@ erDiagram
 | **Vite + React + TypeScript SPA** | The wizard has real client state; a SPA keeps the API honest and the bundle small (no SSR server to secure). | One extra build step in the image. |
 | **xterm.js** | The de-facto browser terminal; handles VT sequences and resize properly. | Another frontend dependency. |
 | **paramiko** | Pure-Python SSH client, no system `ssh` binary needed in the container, fully testable. | Slower than a native client (irrelevant at human typing speeds). |
-| **stdlib scrypt** | No bcrypt/argon2 dependency; `n=2^14` is ~100 ms, enough for a login form guarded by rate limiting. | Not memory-hard enough for offline cracking of a leaked DB; documented in SECURITY.md. |
+| **stdlib scrypt** | No bcrypt/argon2 dependency; `n=2^16, r=8, p=1` (~0.23 s, 64 MiB, explicit `maxmem`) makes an offline attack on a leaked DB expensive while a login form stays interactive under rate limiting. | Still weaker than Argon2id at equal wall-clock time; documented in SECURITY.md. |
 
 ## 11. Scaling to 100+ routers
 

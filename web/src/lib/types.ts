@@ -32,6 +32,17 @@ export interface Session {
   remember_ttl_minutes?: number | null
 }
 
+/** One live panel session of the signed-in account. */
+export interface PanelSession {
+  id: string
+  current: boolean
+  ip: string | null
+  user_agent: string | null
+  created_at: string | null
+  last_used_at: string | null
+  expires_at: string | null
+}
+
 /** One second factor the server accepts for a password sign-in. */
 export type MfaMethod = 'totp' | 'passkey' | 'recovery'
 

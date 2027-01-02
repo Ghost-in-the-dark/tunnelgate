@@ -416,6 +416,27 @@ class UserPin(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class UserPinPass(Base):
+    """A recent PIN entry tied to ONE panel session, never to the account as a whole.
+
+    The reuse window belongs to the session that proved the PIN. Two sessions of the same
+    account are separate holders of the panel cookie, so a stolen or shared cookie must not
+    inherit an open PIN from the real owner's browser. One row per (user, session); a missing
+    row means that session has to ask for the PIN again. Rows for revoked or expired sessions
+    are pruned by app/services/pin.py on write, and the foreign keys cascade on delete.
+    """
+
+    __tablename__ = "user_pin_passes"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("panel_sessions.id", ondelete="CASCADE"), primary_key=True
+    )
+    verified_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 # ------------------------------------------------------------------- passwordless LuCI
 class RouterLuciSession(Base):
     """The rpcd/ubus session an agent minted on the router for passwordless LuCI.

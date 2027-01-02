@@ -438,7 +438,9 @@ async def test_open_shell_requests_xterm_pty(db, settings, stub_ssh):
     assert connection.client.closed is True
 
 
-def test_host_key_policy_accepts_the_reported_pin_and_refuses_a_different_one(db, settings, stub_ssh):
+def test_host_key_policy_accepts_the_reported_pin_and_refuses_a_different_one(
+    db, settings, stub_ssh
+):
     """The policy no longer learns a key; it only accepts the one the agent reported."""
 
     class _Key:
@@ -466,9 +468,7 @@ def test_host_key_policy_accepts_the_reported_pin_and_refuses_a_different_one(db
 
 def test_host_key_policy_refuses_an_unpinned_router(db, settings, stub_ssh):
     """No reported host key: the handshake ends before the session exists."""
-    item = _make_router(
-        db, settings, name="P0", slug="p0", console_host_key_fingerprint=None
-    )
+    item = _make_router(db, settings, name="P0", slug="p0", console_host_key_fingerprint=None)
     policy = console_service.ConsoleHostKeyPolicy(item)
 
     class _Key:

@@ -106,9 +106,23 @@ def test_the_live_database_is_never_checked_in_place() -> None:
 def test_the_agent_signing_key_is_backed_up_with_its_private_mode() -> None:
     """Restoring without the key makes the panel mint a new one and every router reject updates."""
     text = _text()
-    assert 'cp -p "' + DOLLAR + 'DATA_DIR/agent-signing.key" "' + DOLLAR + 'BACKUP_DIR/agent-signing.key"' in text
+    assert (
+        'cp -p "'
+        + DOLLAR
+        + 'DATA_DIR/agent-signing.key" "'
+        + DOLLAR
+        + 'BACKUP_DIR/agent-signing.key"'
+        in text
+    )
     assert 'chmod 0600 "' + DOLLAR + 'BACKUP_DIR/agent-signing.key"' in text
-    assert 'cp -p "' + DOLLAR + 'DATA_DIR/agent-signing.pub" "' + DOLLAR + 'BACKUP_DIR/agent-signing.pub"' in text
+    assert (
+        'cp -p "'
+        + DOLLAR
+        + 'DATA_DIR/agent-signing.pub" "'
+        + DOLLAR
+        + 'BACKUP_DIR/agent-signing.pub"'
+        in text
+    )
     # The key copy must happen before the swap, like the other key material.
     key = _index_of(text, "agent-signing.key")
     assert key < _index_of(text, "rsync -a --delete")

@@ -22,8 +22,8 @@ from app.security import (
     WWW_AUTHENTICATE_BASIC,
     basic_auth_username,
     hash_password,
-    password_problem,
     password_needs_rehash,
+    password_problem,
     rehash_password,
     verify_password,
 )

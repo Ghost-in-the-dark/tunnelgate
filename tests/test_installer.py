@@ -3187,7 +3187,8 @@ def test_the_host_key_fingerprint_is_read_with_dropbearkey(tmp_path: Path) -> No
     script = tmp_path / "probe.sh"
     script.write_text(
         "#!/bin/sh\n"
-        + _function_body(HEARTBEAT, "dropbear_host_key_fingerprint") + "\n"
+        + _function_body(HEARTBEAT, "dropbear_host_key_fingerprint")
+        + "\n"
         + "dropbear_host_key_fingerprint\n"
     )
     env = agent_env(tmp_path, TG_DROPBEAR_DIR=str(hk), PATH=f"{bindir}:/usr/bin:/bin")
@@ -3204,7 +3205,8 @@ def test_the_host_key_fingerprint_is_empty_when_there_is_no_key(tmp_path: Path) 
     script = tmp_path / "probe.sh"
     script.write_text(
         "#!/bin/sh\n"
-        + _function_body(HEARTBEAT, "dropbear_host_key_fingerprint") + "\n"
+        + _function_body(HEARTBEAT, "dropbear_host_key_fingerprint")
+        + "\n"
         + "dropbear_host_key_fingerprint\n"
     )
     env = agent_env(tmp_path, TG_DROPBEAR_DIR=str(hk))

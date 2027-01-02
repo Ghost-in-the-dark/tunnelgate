@@ -44,6 +44,16 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
   `deploy/docker/entrypoint.sh`, `scripts/dev.sh`) passes `--ws-per-message-deflate False` to
   uvicorn, so the console WebSocket no longer negotiates `permessage-deflate` (the CRIME/BREACH
   oracle over keystrokes). nginx `gzip on` for HTTP responses is unchanged.
+- **Console host keys are reported by the router, not learned by trust on first use.** Agent 1.6
+  sends the SHA-256 fingerprint of its own dropbear host key as `console_host_key_fingerprint`
+  on the authenticated heartbeat; the panel pins the first well-formed value on the router
+  (`Router.console_host_key_fingerprint` / `console_host_key_seen_at`). A console open is
+  refused with `409 console_host_key_unverified` (state `host_key_unverified`) while no key has
+  been reported, so the dial never runs before the key is known; a later handshake with a
+  different key still fails with `console_auth_failed` / `502`. A heartbeat that reports a
+  different or malformed key never replaces the pin: the mismatch is logged and an admin clears
+  it with `DELETE /api/v1/routers/{id}/console/host-key`, after which the next heartbeat re-pins
+  the key the router reports. The old first-open pinning (`record_host_key_pin`) is gone.
 - **`POST /api/auth/remember` rotates the session bearer and CSRF token.** Both cookies get new
   values on every call (and both old ones stop working); the audit detail gains `"rotated": true`.
 - **`POST /api/auth/pin/change` accepts the current PIN as well as the account password.**
@@ -68,7 +78,8 @@ Beta build of 1.11.5 that closes the remaining findings of the security review (
 
 ### Changed
 
-- **The router agent is at `CLIENT_VERSION` 1.5.** It verifies bundle signatures with `usign`.
+- **The router agent is at `CLIENT_VERSION` 1.6.** It verifies bundle signatures with `usign`
+  and reports its dropbear console host-key fingerprint on the heartbeat.
   Agents 1.1 and newer pick it up through the normal self-update once the router has
   `agent_pubkey` pinned; **an installed 1.4 router has no pinned key yet, so re-run the
   installer (or rotate the key from the panel) once** to pin it - until then the new agent

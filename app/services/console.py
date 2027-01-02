@@ -21,13 +21,15 @@ makes the host key check defence in depth, and it is the check that still holds 
 matters: a router whose tunnel key was stolen, or a device someone else now controls, could
 otherwise terminate the panel's session with a host key of its choosing and read every keystroke.
 
-So the console pins the router's host key on first use. :class:`ConsoleHostKeyPolicy` records
-the fingerprint it observed into `Router.console_host_key_fingerprint` (with
-`Router.console_host_key_seen_at`) the first time a handshake succeeds, and every later
-handshake must present exactly that fingerprint - compared with `hmac.compare_digest` - or the
-open fails with `console_auth_failed` before any channel exists. An admin who has verified a
-device out of band (it was reflashed or replaced) clears the pin through
-`DELETE /api/v1/routers/{router_id}/console/host-key`, and the next open learns the new key.
+The router's host key is not learned from the console dial. The router agent reads its own
+dropbear host key and reports its SHA-256 fingerprint over the authenticated heartbeat, and the
+panel pins that value into `Router.console_host_key_fingerprint` (with
+`Router.console_host_key_seen_at`). :class:`ConsoleHostKeyPolicy` then requires every
+handshake to present exactly that fingerprint - compared with `hmac.compare_digest` - and the
+open fails before any channel exists when the pin is missing (`console_host_key_unverified`) or
+differs (`console_auth_failed`). An admin who has verified a device out of band (it was
+reflashed or replaced) clears the pin through `DELETE /api/v1/routers/{router_id}/console/host-key`,
+and the next heartbeat reports and re-pins the new key.
 
 An earlier revision compared against attribute names the model never had, so the pin was always
 None and every host key was accepted: the check existed on paper only.
@@ -61,9 +63,7 @@ from paramiko import (
     SSHClient,
     SSHException,
 )
-from sqlalchemy.orm import Session
-
-from ..config import Settings, get_settings, utcnow
+from ..config import Settings, get_settings
 from ..models import STATUS_ONLINE, STATUS_REVOKED, Router
 from ..security import decrypt_secret, hash_token
 from .keys import console_remote_user
@@ -93,6 +93,7 @@ STATE_NO_KEY = "no_key"
 STATE_NOT_INSTALLED = "not_installed"
 STATE_READY = "ready"
 STATE_OFFLINE = "offline"
+STATE_HOST_KEY_UNVERIFIED = "host_key_unverified"
 
 
 class ConsoleError(Exception):
@@ -133,6 +134,11 @@ _STATE_ERRORS: dict[str, tuple[int, str, str]] = {
         "console_offline",
         "The router is offline, so its console listener is not reachable through the tunnel",
     ),
+    STATE_HOST_KEY_UNVERIFIED: (
+        409,
+        "console_host_key_unverified",
+        "The router has not reported its SSH host key yet; it reports it on its next heartbeat",
+    ),
 }
 
 
@@ -164,6 +170,8 @@ def console_state(db, router: Router, settings: Settings | None = None) -> str:
         return STATE_NOT_INSTALLED
     if getattr(router, "status", None) != STATUS_ONLINE:
         return STATE_OFFLINE
+    if not _pinned_host_key_fingerprint(router):
+        return STATE_HOST_KEY_UNVERIFIED
     return STATE_READY
 
 
@@ -402,113 +410,51 @@ def _host_key_changed_message(router: Router, expected: str, observed: str) -> s
         "or the connection may be tampered with. Verify the router out of band (console cable, "
         "physical access, another trusted path); if the new key is expected, an admin must "
         "clear the pin with DELETE /api/v1/routers/"
-        f"{router.id}/console/host-key and it will be relearned on the next console open."
-    )
-
-
-def _set_host_key_pin(router: Router, observed: str, when: Any) -> None:
-    """Write the pin onto one Router instance. Never raises: the row may be a detached stub."""
-    with contextlib.suppress(Exception):
-        router.console_host_key_fingerprint = observed
-    with contextlib.suppress(Exception):
-        router.console_host_key_seen_at = when
-
-
-def record_host_key_pin(router: Router, observed: str, db: Session | None = None) -> None:
-    """Remember the observed host key on the router, persisting it when a session is available.
-
-    Runs inside the SSH handshake worker thread, so the commit here is on the caller's Session
-    and must never be allowed to take the console down: a pin that fails to save is logged and
-    the session proceeds, while an exception escaping this function would turn a working router
-    into a 502. The in-memory attributes are always updated so the calling request (and any
-    other caller holding this row) sees the learned value even when db is None.
-    """
-    now = utcnow()
-    _set_host_key_pin(router, observed, now)
-
-    if db is None:
-        log.info(
-            "console host key for router %s pinned on first use: %s (not persisted: no session)",
-            getattr(router, "id", "?"),
-            observed,
-        )
-        return
-
-    # The WebSocket path hands us a router loaded through session_scope() and detached from it,
-    # so writing to that object alone would be silently discarded at commit time: fetch the row
-    # this Session actually owns and pin that one. For an attached router db.get() returns the
-    # same instance, so the ordinary request path does no extra work.
-    with contextlib.suppress(Exception):
-        fetched = db.get(Router, getattr(router, "id", None))
-        if fetched is not None and fetched is not router:
-            _set_host_key_pin(fetched, observed, now)
-
-    try:
-        db.commit()
-    except Exception as exc:  # pragma: no cover - only on a broken/locked database
-        with contextlib.suppress(Exception):
-            db.rollback()
-        log.warning(
-            "could not persist the console host key pin for router %s (%r); the console keeps "
-            "working but the pin will be relearned on the next open",
-            getattr(router, "id", "?"),
-            exc,
-        )
-        return
-
-    log.info(
-        "console host key for router %s pinned on first use: %s",
-        getattr(router, "id", "?"),
-        observed,
+        f"{router.id}/console/host-key and the next heartbeat will report the new key."
     )
 
 
 class ConsoleHostKeyPolicy(MissingHostKeyPolicy):
-    """Trust the router's host key on first use, then refuse any other key for ever.
+    """Refuse a router host key that does not match the pin the agent reported.
 
-    See the module docstring: the peer is authenticated by the tunnel that created the loopback
-    listener, so the host key here is defence in depth, not the trust anchor. It is still the
-    only thing standing between a compromised router and an interactive root shell on that
-    router, so a mismatch ends the handshake before paramiko can send anything: the session is
-    never opened, so there is no window in which keystrokes go to the wrong device.
+    The pin comes from the router agent over the authenticated heartbeat, never from the console
+    dial itself, so a forged key cannot inflate the trust anchor. A missing pin and a mismatch
+    both end the handshake before paramiko can send anything: the session is never opened, so
+    there is no window in which keystrokes go to the wrong device.
     """
 
-    def __init__(self, router: Router, db: Session | None = None) -> None:
+    def __init__(self, router: Router) -> None:
         self.router = router
-        self.db = db
         self.observed: str | None = None
 
     def missing_host_key(self, client, hostname: str, key) -> None:
         observed = _fingerprint_of_key(key)
         self.observed = observed
         expected = _pinned_host_key_fingerprint(self.router)
-        if expected:
-            if not hmac.compare_digest(expected, observed):
-                log.error(
-                    "console host key mismatch for router %s: pinned %s, observed %s",
-                    getattr(self.router, "id", "?"),
-                    expected,
-                    observed,
-                )
-                raise ConsoleError(
-                    "console_auth_failed",
-                    _host_key_changed_message(self.router, expected, observed),
-                    502,
-                )
-            log.debug("console host key for %s matches the pin: %s", hostname, observed)
-            return
-        # First use: nothing to compare against, so record this key and never accept another.
-        record_host_key_pin(self.router, observed, self.db)
+        if not expected:
+            raise ConsoleError(
+                "console_host_key_unverified",
+                "The router has not reported its SSH host key yet; it reports it on its next "
+                "heartbeat",
+                409,
+            )
+        if not hmac.compare_digest(expected, observed):
+            log.error(
+                "console host key mismatch for router %s: pinned %s, observed %s",
+                getattr(self.router, "id", "?"),
+                expected,
+                observed,
+            )
+            raise ConsoleError(
+                "console_auth_failed",
+                _host_key_changed_message(self.router, expected, observed),
+                502,
+            )
+        log.debug("console host key for %s matches the pin: %s", hostname, observed)
 
 
-def _connect_blocking(router: Router, settings: Settings, db: Session | None = None) -> SSHClient:
-    """Blocking half of :func:`open_ssh`: unseal, handshake, keep the session. No channel yet.
-
-    `db` is the caller's session so a host key learned on first use can be persisted from this
-    worker thread. It is optional because not every caller has one (the WebSocket bridge opens
-    its own short-lived session around the call); without it the pin still lands on the
-    in-memory router and is only written by a later caller that does have a session.
-    """
+def _connect_blocking(router: Router, settings: Settings) -> SSHClient:
+    """Blocking half of :func:`open_ssh`: unseal, handshake, keep the session. No channel yet."""
     sealed = getattr(router, "console_key_sealed", None)
     port = getattr(router, "console_port", None)
     if not sealed or not port:
@@ -545,9 +491,7 @@ def _connect_blocking(router: Router, settings: Settings, db: Session | None = N
         del plaintext
 
     client = SSHClient()
-    # The policy both enforces a pinned key and records the pin on first use; it needs the
-    # caller's session to persist that, which is why db is threaded down to here.
-    client.set_missing_host_key_policy(ConsoleHostKeyPolicy(router, db))
+    client.set_missing_host_key_policy(ConsoleHostKeyPolicy(router))
     timeout = float(settings.console_connect_timeout_seconds or 10.0)
     try:
         client.connect(
@@ -625,8 +569,6 @@ def _close_quietly(client: Any) -> None:
 async def open_ssh(
     router: Router,
     settings: Settings | None = None,
-    *,
-    db: Session | None = None,
 ) -> SSHClient:
     """Dial the router's console listener and return a connected, authenticated SSH client.
 
@@ -634,12 +576,6 @@ async def open_ssh(
     `console_no_key` / `console_auth_failed` / `console_unreachable`; the caller is responsible
     for closing the returned client (that is what a throwaway reachability probe does).
 
-    `db` is the caller's Session and exists for one reason: a host key met for the first time
-    has to be pinned on the router row before the console is usable again, and this is the only
-    place that sees the observed key. The commit happens inside the worker thread on that
-    session, which is safe because the caller is awaiting this call and cannot be using the
-    same Session concurrently. Callers that pass None (a detached router, a unit test) still
-    get the pin on the in-memory object.
     """
     s = settings or get_settings()
     if not s.console_enabled:
@@ -647,7 +583,7 @@ async def open_ssh(
     timeout = float(s.console_connect_timeout_seconds or 10.0)
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_connect_blocking, router, s, db), timeout=timeout * 3 + 5
+            asyncio.to_thread(_connect_blocking, router, s), timeout=timeout * 3 + 5
         )
     except TimeoutError as exc:
         raise ConsoleError(
@@ -688,14 +624,10 @@ async def open_shell(
     *,
     cols: int = DEFAULT_CONSOLE_COLS,
     rows: int = DEFAULT_CONSOLE_ROWS,
-    db: Session | None = None,
 ) -> ConsoleConnection:
-    """Connect and immediately request an interactive pty/shell channel.
-
-    `db` is forwarded to :func:`open_ssh` so a host key seen for the first time is pinned.
-    """
+    """Connect and immediately request an interactive pty/shell channel."""
     s = settings or get_settings()
-    client = await open_ssh(router, s, db=db)
+    client = await open_ssh(router, s)
     try:
         channel = await asyncio.to_thread(_invoke_shell_blocking, client, s, cols, rows)
     except ConsoleError:

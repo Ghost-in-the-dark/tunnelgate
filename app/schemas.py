@@ -443,6 +443,11 @@ class HeartbeatIn(BaseModel):
     # The agent-minted rpcd/ubus LuCI session id (32 lowercase hex), or an empty string to
     # withdraw a stale one. Absent means "no change" so an old agent keeps working.
     luci_session: str | None = None
+    # SHA-256 fingerprint of the router's own SSH host key as the console will dial it
+    # (dropbear on the console target port), reported by the agent over this authenticated
+    # heartbeat. The panel pins the first well-formed value and refuses a different one until
+    # an admin clears the pin; absent means "no change" so older agents keep working.
+    console_host_key_fingerprint: str | None = None
 
 
 class ConsoleRegistration(BaseModel):
@@ -544,9 +549,10 @@ class ConsoleInfoOut(BaseModel):
     """Read-only console state for one router (GET /routers/{id}/console).
 
     `fingerprint` is the console KEY the panel presents to the router. `host_key_fingerprint`
-    is the mirror image: the router's own SSH host key, pinned on first use and required never
-    to change. They are separate fields on purpose - an operator comparing the wrong one to
-    `ssh-keygen -lf` on the device would "confirm" a key the console never looks at.
+    is the mirror image: the router's own SSH host key, reported by the agent over the
+    authenticated heartbeat and required never to change. They are separate fields on purpose -
+    an operator comparing the wrong one to `ssh-keygen -lf` on the device would "confirm" a key
+    the console never looks at.
     """
 
     state: str

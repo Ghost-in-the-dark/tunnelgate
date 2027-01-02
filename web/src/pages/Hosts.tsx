@@ -199,7 +199,14 @@ export function HostsPage() {
       // console". Navigating there is more useful than a toast that leaves the operator stuck.
       if (
         err instanceof ApiError &&
-        ['console_no_key', 'console_not_installed', 'console_offline', 'console_disabled', 'console_not_ready'].includes(err.code)
+        [
+          'console_no_key',
+          'console_not_installed',
+          'console_offline',
+          'console_disabled',
+          'console_not_ready',
+          'console_host_key_unverified',
+        ].includes(err.code)
       ) {
         navigate(next)
         return

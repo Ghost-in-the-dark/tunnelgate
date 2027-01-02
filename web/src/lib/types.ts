@@ -390,16 +390,27 @@ export interface UpdateStatus {
   enabled: boolean
 }
 
-export type ConsoleState = 'disabled' | 'no_key' | 'not_installed' | 'ready' | 'offline'
+export type ConsoleState =
+  | 'disabled'
+  | 'no_key'
+  | 'not_installed'
+  | 'ready'
+  | 'offline'
+  | 'host_key_unverified'
 
 export interface ConsoleInfo {
   state: ConsoleState
   console_port: number | null
+  console_ssh_port: number | null
+  ssh_user: string | null
   installed_at: string | null
   fingerprint: string | null
+  host_key_fingerprint: string | null
+  host_key_pinned_at: string | null
   active_sessions: number
   idle_timeout_seconds: number
   max_session_seconds: number
+  max_sessions_per_user: number
 }
 
 export interface ConsoleStart {

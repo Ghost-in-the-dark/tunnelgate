@@ -206,7 +206,7 @@ An xterm.js terminal in the page, styled from the same CSS variables as the rest
 of the UI so it follows the theme.
 
 - **Gate first.** Before a terminal is offered, `GET /routers/{id}/console` is
-  checked: `disabled`, `no_key`, `not_installed`, `offline` each get their own
+  checked: `disabled`, `no_key`, `not_installed`, `offline`, `host_key_unverified` each get their own
   explanation and their own next step (`no_key` offers "Prepare console"). New
   routers get the console key at bootstrap exchange, so the gate is normally
   `not_installed` only for the first heartbeat after the install; the menu's

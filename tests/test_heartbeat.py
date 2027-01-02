@@ -435,3 +435,112 @@ def test_revoking_a_key_clears_the_luci_session(api, admin_client, client, db):
     assert rotated.status_code == 200, rotated.text
     db.expire_all()
     assert db.get(RouterLuciSession, installed["id"]) is None
+
+
+# --------------------------------------------------------------------------- console host key
+_FP = "SHA256:" + base64.b64encode(b"a-router-host-key").decode().rstrip("=")
+_OTHER_FP = "SHA256:" + base64.b64encode(b"another-router-host-key").decode().rstrip("=")
+
+
+def test_heartbeat_pins_the_first_well_formed_console_host_key(api, client, db):
+    """The agent reports the router's SSH host key; the panel pins the first value it receives."""
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    r = _beat(
+        client,
+        installed["id"],
+        headers=headers,
+        body={"hostname": "openwrt", "console_host_key_fingerprint": _FP},
+    )
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    row = db.get(Router, installed["id"])
+    assert row.console_host_key_fingerprint == _FP
+    assert row.console_host_key_seen_at is not None
+
+
+def test_heartbeat_keeps_the_console_host_key_pin_on_mismatch(api, client, db, caplog):
+    """A different reported key is logged, never allowed to overwrite the pin."""
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    _beat(
+        client,
+        installed["id"],
+        headers=headers,
+        body={"hostname": "openwrt", "console_host_key_fingerprint": _FP},
+    )
+    with caplog.at_level("WARNING", logger="tunnelgate"):
+        r = _beat(
+            client,
+            installed["id"],
+            headers=headers,
+            body={"hostname": "openwrt", "console_host_key_fingerprint": _OTHER_FP},
+        )
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert db.get(Router, installed["id"]).console_host_key_fingerprint == _FP
+    assert "console host key mismatch" in caplog.text
+
+
+def test_heartbeat_ignores_a_malformed_console_host_key(api, client, db, caplog):
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    for bad in ("", "not-a-fingerprint", "SHA256:", "MD5:abc", "SHA256:" + "a" * 200):
+        with caplog.at_level("WARNING", logger="tunnelgate"):
+            r = _beat(
+                client,
+                installed["id"],
+                headers=headers,
+                body={"hostname": "openwrt", "console_host_key_fingerprint": bad},
+            )
+        assert r.status_code == 200, (bad, r.text)
+    db.expire_all()
+    assert db.get(Router, installed["id"]).console_host_key_fingerprint is None
+
+
+def test_heartbeat_pins_and_keeps_the_seen_at_of_a_matching_key(api, client, db):
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    _beat(
+        client,
+        installed["id"],
+        headers=headers,
+        body={"hostname": "openwrt", "console_host_key_fingerprint": _FP},
+    )
+    db.expire_all()
+    first = db.get(Router, installed["id"]).console_host_key_seen_at
+    r = _beat(
+        client,
+        installed["id"],
+        headers=headers,
+        body={"hostname": "openwrt", "console_host_key_fingerprint": _FP},
+    )
+    assert r.status_code == 200
+    db.expire_all()
+    row = db.get(Router, installed["id"])
+    assert row.console_host_key_fingerprint == _FP
+    assert row.console_host_key_seen_at == first
+
+
+def test_heartbeat_reports_a_cleared_pin_again(api, admin_client, client, db):
+    """After an admin clears the pin, the next heartbeat re-pins the key the router reports."""
+    installed = _install(api, client)
+    headers = _basic(installed["api_token"])
+    _beat(
+        client,
+        installed["id"],
+        headers=headers,
+        body={"hostname": "openwrt", "console_host_key_fingerprint": _FP},
+    )
+    cleared = admin_client.delete(f"/api/v1/routers/{installed['id']}/console/host-key")
+    assert cleared.status_code == 204, cleared.text
+    db.expire_all()
+    assert db.get(Router, installed["id"]).console_host_key_fingerprint is None
+    _beat(
+        client,
+        installed["id"],
+        headers=headers,
+        body={"hostname": "openwrt", "console_host_key_fingerprint": _OTHER_FP},
+    )
+    db.expire_all()
+    assert db.get(Router, installed["id"]).console_host_key_fingerprint == _OTHER_FP

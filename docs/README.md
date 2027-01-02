@@ -154,7 +154,7 @@ delivered by heartbeat and revocable by rotation.
 |---|---|
 | **Browser console into any router** | xterm.js over a WebSocket to a panel-side SSH client that travels down the same reverse tunnel. The router needs no inbound port for it either. |
 | **Console on a phone** | A key bar under the terminal supplies what a touch keyboard lacks: sticky Ctrl/Alt, Esc, Tab, arrows, Home/End, PgUp/PgDn, Enter, Backspace and common Ctrl shortcuts. The panel's navigation becomes a bottom bar below 768 px and the terminal uses the full viewport height. |
-| **The console host key is pinned** | Pinned on first use, then verified on every handshake: a replaced or reflashed device is refused with a message naming the remedy instead of silently accepting a new key. An admin clears the pin explicitly, after verifying the device out of band. |
+| **The console host key is pinned** | The agent reports the router's dropbear host-key fingerprint over the authenticated heartbeat and the panel pins it before the first console open; until then the console is refused as `host_key_unverified`. Every handshake must match the pin: a replaced or reflashed device is refused with a message naming the remedy instead of silently accepting a new key. An admin clears the pin explicitly, after verifying the device out of band, and the next heartbeat re-pins it. |
 | **Force-close a session** | Any live console can be terminated from the UI, with the reason recorded in the audit log. |
 
 ### Security and operations

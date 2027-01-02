@@ -61,10 +61,8 @@ async def _resolve_identity(websocket: WebSocket) -> tuple[User, PanelSession] |
 def _load_router(router_id: str) -> Router | None:
     """The router row, detached from the session that read it.
 
-    Detached on purpose: the handler below can run for hours. It opens its own short-lived
-    session for the one thing that must be written - the host key pin learned on first use
-    (app/services/console.py:record_host_key_pin) - and nothing holds a database connection for
-    the lifetime of an interactive shell.
+    Detached on purpose: the handler below can run for hours and nothing holds a database
+    connection for the lifetime of an interactive shell.
     """
     with session_scope() as db:
         item = db.get(Router, router_id)

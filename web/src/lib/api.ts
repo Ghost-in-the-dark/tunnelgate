@@ -553,6 +553,8 @@ export function friendlyMessage(err: unknown): string {
       return 'The router is offline, so no shell can be opened. Wait for the tunnel to come back.'
     case 'console_disabled':
       return 'The console is disabled for this router.'
+    case 'console_host_key_unverified':
+      return 'The router has not reported its SSH host key yet. It reports it on its next heartbeat, about a minute.'
     case 'console_busy':
       return 'Too many console sessions are open. Close one, or ask an administrator to terminate them.'
     default:

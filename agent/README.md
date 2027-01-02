@@ -304,6 +304,9 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 * The rpcd session the heartbeat mints grants LuCI's full ACL set (every top-level group,
   read+write). It is stored on the panel in `router_luci_sessions` and injected only for
   `admin`/`operator`; a panel RCE or DB reader can therefore obtain router LuCI admin.
+* The agent reports the router's own dropbear host key fingerprint (`console_host_key_fingerprint`)
+  on every heartbeat; the panel pins it so a console refuses to dial a router it has not seen
+  keyed yet (`console_host_key_unverified`) and refuses a changed key.
 * The console key the heartbeat installs is restricted with `no-port-forwarding`,
   `no-agent-forwarding` and `no-X11-forwarding`; it keeps a pty because an interactive shell
   is the point. There is no `from=`: dropbear does not implement that option and discards the
@@ -314,7 +317,7 @@ keys in the file survive, and the uninstaller removes only that comment tag.
 
 ### Self-update (agent 1.1+)
 
-`agent/install.sh` defines `CLIENT_VERSION` (currently `1.5`); the heartbeat reports it on
+`agent/install.sh` defines `CLIENT_VERSION` (currently `1.6`); the heartbeat reports it on
 every loop. When the panel ships a newer agent it adds `desired.agent_update` (`version`,
 `url`, `sha256`, `signature`) to the heartbeat response. The heartbeat then downloads a
 deterministic tar.gz from `POST /api/v1/routers/{id}/agent-update` (same API token, JSON body),

@@ -17,6 +17,7 @@ must not turn green in the UI, or "online" would mean "the client said so".
 
 from __future__ import annotations
 
+import hmac
 import logging
 import re
 from typing import Annotated
@@ -49,6 +50,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/routers", tags=["heartbeat"])
 
 _LUCI_SID_RE = re.compile(r"^[0-9a-f]{32}$")
+_HOST_KEY_FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/=]{1,64}$")
 
 
 def _store_luci_session(db, router: Router, raw: str | None) -> None:
@@ -98,6 +100,47 @@ def _authenticate(db, router_id: str, supplied: str | None) -> Router:
     if item is not None and keys_service.api_token_matches(item, supplied):
         return item
     raise with_challenge(ApiError(401, "invalid_api_token", "Unknown router or invalid api token"))
+
+
+def _store_console_host_key(router: Router, raw: str | None, now) -> None:
+    """Pin the router's SSH host key fingerprint reported by the agent, first value wins.
+
+    Absent/None means "the agent said nothing" - leave the stored pin alone so older agents do
+    not clear it. A malformed value is ignored and logged. The first well-formed fingerprint is
+    pinned; a later value that differs is logged but never overwrites the pin, because a router
+    whose tunnel key was stolen, or a swapped device, would report its own key. An admin who
+    verified a reflash/replacement clears the pin with DELETE .../console/host-key, and the next
+    heartbeat re-pins the value the router reports.
+    """
+    if raw is None or not isinstance(raw, str):
+        return
+    fp = raw.strip()
+    if not fp:
+        return
+    if not _HOST_KEY_FP_RE.fullmatch(fp):
+        log.warning(
+            "router %s reported a malformed console host key fingerprint; ignoring",
+            router.slug,
+        )
+        return
+    current = (router.console_host_key_fingerprint or "").strip() or None
+    if current is None:
+        router.console_host_key_fingerprint = fp
+        router.console_host_key_seen_at = now
+        log.info(
+            "console host key for router %s reported by heartbeat: %s",
+            router.slug,
+            fp,
+        )
+        return
+    if not hmac.compare_digest(current, fp):
+        log.warning(
+            "console host key mismatch for router %s: pinned %s, reported %s; keeping the pin "
+            "(an admin must clear it with DELETE .../console/host-key after verifying the device)",
+            router.slug,
+            current,
+            fp,
+        )
 
 
 def _heartbeat_url(item: Router, db, settings) -> str:
@@ -210,6 +253,7 @@ async def heartbeat(
             log.warning("agent signing key is unavailable; not advertising an update")
 
     _store_luci_session(db, item, data.get("luci_session"))
+    _store_console_host_key(item, data.get("console_host_key_fingerprint"), now)
 
     db.commit()
     db.refresh(item)

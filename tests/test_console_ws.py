@@ -89,10 +89,7 @@ def fake_connection(monkeypatch):
     """Replace the SSH dial-out with an in-memory connection."""
     made: list[FakeConnection] = []
 
-    async def fake_open_shell(router, settings=None, *, cols=80, rows=24, db=None):
-        # db is where a first-use host key pin would be persisted; this fake connection has no
-        # handshake, so the parameter is accepted and ignored, exactly like a real handshake that
-        # finds the router already pinned.
+    async def fake_open_shell(router, settings=None, *, cols=80, rows=24):
         conn = FakeConnection()
         made.append(conn)
         return conn
@@ -103,7 +100,7 @@ def fake_connection(monkeypatch):
 
 @pytest.fixture()
 def failing_connection(monkeypatch):
-    async def boom(router, settings=None, *, cols=80, rows=24, db=None):
+    async def boom(router, settings=None, *, cols=80, rows=24):
         raise console_service.ConsoleError("console_auth_failed", "router said no", 502)
 
     monkeypatch.setattr(console_service, "open_shell", boom)
@@ -157,6 +154,9 @@ def _make_router(settings, **kw) -> Router:
         "console_key_fingerprint": pair.fingerprint,
         "console_key_serial": 1,
         "console_installed_at": utcnow(),
+        # The agent reported this router's SSH host key over the heartbeat.
+        "console_host_key_fingerprint": "SHA256:fakehostkey",
+        "console_host_key_seen_at": utcnow(),
     }
     defaults.update(kw)
     with session_scope() as s:

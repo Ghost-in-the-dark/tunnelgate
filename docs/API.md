@@ -633,7 +633,15 @@ addresses could otherwise keep pulling the same token for its whole TTL. Hitting
 ### `POST /api/v1/routers/{id}/heartbeat`
 
 Header: `X-Api-Token`. Body: `HeartbeatIn` (hostname, model, openwrt_version, uptime_seconds,
-mac, lan_ip, tunnel_pid, client_version, console_serial, console_installed, luci_session).
+mac, lan_ip, tunnel_pid, client_version, console_serial, console_installed, luci_session,
+console_host_key_fingerprint).
+
+`console_host_key_fingerprint` is optional: the SHA-256 fingerprint (`SHA256:...`) of the
+router's own SSH (dropbear) host key, reported by the agent from its local host-key file. The
+panel pins the first well-formed value on the router and refuses console opens while it has
+none. A later value that differs is logged as a mismatch and does not overwrite the pin - an
+admin clears the pin with `DELETE .../console/host-key` and the next heartbeat re-pins the key
+the router reports. A malformed value is ignored and logged.
 
 `luci_session` is optional and is how a router offers TunnelGate passwordless LuCI access: an
 agent-minted rpcd/ubus session id, 32 lowercase hex characters. The router creates it locally
@@ -654,7 +662,7 @@ id is never echoed in the response.
                      "username": "tunnelgate",
                      "host_key_fingerprint": "SHA256:...",
                      "host_key_type": "ssh-ed25519"},
-             "agent_update": {"version": "1.5",
+             "agent_update": {"version": "1.6",
                               "url": "https://panel.example.com/api/v1/routers/9f3c.../agent-update",
                               "sha256": "<64 hex>",
                               "signature": "<base64 usign Ed25519 signature>"}},
@@ -745,19 +753,21 @@ key cannot be loaded or created.
 
 `state`: `disabled` (feature off for this router) · `no_key` (no key issued yet; normally
 only a revoked router or one added before eager provisioning) · `not_installed` (key created,
-router has not picked it up yet) · `ready` · `offline`.
+router has not picked it up yet) · `offline` · `host_key_unverified` (the router has not
+reported its SSH host key over the heartbeat yet) · `ready`.
 
 Two fingerprints, deliberately separate:
 
 | Field | What it fingerprints |
 |---|---|
 | `fingerprint` | the **console key** the panel presents to the router (the panel's identity) |
-| `host_key_fingerprint` | the **router's own SSH host key**, pinned on the first console open and required never to change; `null` until that first open |
+| `host_key_fingerprint` | the **router's own SSH host key**, reported by the agent over the authenticated heartbeat and pinned; `null` until the router reports one |
 
-`host_key_pinned_at` is when that key was learned; while the pin is `null` the console has not
-verified the device yet, which the UI should say in those words rather than showing an empty
-string that reads like "nothing to check". Compare `host_key_fingerprint` with
-`ssh-keygen -lf` on the device; comparing the *other* one proves nothing about the router.
+`host_key_pinned_at` is when that key was first reported; while the pin is `null` the console
+verifies nothing yet and the state is `host_key_unverified`, which the UI should say in those
+words rather than showing an empty string that reads like "nothing to check". Compare
+`host_key_fingerprint` with `ssh-keygen -lf` on the device; comparing the *other* one proves
+nothing about the router.
 
 Readable by every authenticated user for a router they may access - console state is per-router
 data (ports, fingerprints, live session count), so a viewer without a grant gets `403` here
@@ -788,12 +798,15 @@ actually see:
 | `502` | `console_auth_failed` | the router presented a host key that does not match its pin, or rejected the console key (see the message: it names which) |
 | `502` | `console_unreachable` | the loopback listener did not answer; the router is offline or its forward is down |
 | `409` | `console_no_key` | no console key, or no console port allocated (a router normally gets one at exchange or on its next heartbeat) |
+| `409` | `console_host_key_unverified` | the router has not reported its SSH host key over the heartbeat yet |
 
-The first successful open **pins** the router's host key (`host_key_fingerprint` on the read
-endpoint). Every later open must present the same key. A different one is refused before a
-session exists - a reflash, a swapped device, or an impostor inside the tunnel all look the
-same from here, and the recovery is the same: verify the device out of band, then clear the
-pin with the `DELETE .../console/host-key` route below.
+The router's agent reports its SSH host key in the authenticated heartbeat and the panel
+**pins** it (`host_key_fingerprint` on the read endpoint). Every console open must present that
+key; while no key has been reported, the open fails with `409 console_host_key_unverified`
+and the dial never starts. A different key is refused before a session exists - a reflash, a
+swapped device, or an impostor inside the tunnel all look the same from here, and the recovery
+is the same: verify the device out of band, then clear the pin with the
+`DELETE .../console/host-key` route below and let the next heartbeat re-pin it.
 
 ### `WS /api/v1/routers/{id}/console/ws?ticket=...`
 
@@ -814,14 +827,15 @@ Close reasons: `idle_timeout`, `max_duration`, `client_closed`, `router_disconne
 
 ### `DELETE /api/v1/routers/{id}/console/host-key` *(admin, CSRF)*
 
-Forget the router's pinned SSH host key, so the next console open learns it again. → `204`
+Forget the router's pinned SSH host key; the next heartbeat reports and re-pins the key the
+router currently presents. → `204`
 
-This is the only way out of the trust-on-first-use pin, and it exists because the pin cannot be
-allowed to relearn itself: a router that has been taken over would present its own host key and
-every console would silently talk to the attacker. A router that was legitimately reflashed or
-physically replaced genuinely does come back with a new host key, so an admin with out-of-band
-proof of the device - console cable, physical access, a trusted second path - clears the pin
-here and the next `start` re-pins it.
+The pin cannot relearn itself from a console dial: a router that has been taken over would
+report its own host key and every console would silently talk to the attacker. A router that
+was legitimately reflashed or physically replaced genuinely does come back with a new host
+key, so an admin with out-of-band proof of the device - console cable, physical access, a
+trusted second path - clears the pin here, and the next heartbeat re-pins the key the router
+reports. Until that heartbeat the console stays `host_key_unverified`.
 
 Verify the device **before** calling this. Calling it because a console opening felt wrong is
 the exact move someone who took the router needs, which is why it is admin-only and audited as

@@ -15,6 +15,7 @@ from app.services import console as console_service
 from app.services import keys as keys_service
 from app.services.console import (
     STATE_DISABLED,
+    STATE_HOST_KEY_UNVERIFIED,
     STATE_NO_KEY,
     STATE_NOT_INSTALLED,
     STATE_OFFLINE,
@@ -28,6 +29,17 @@ from app.services.console import (
 )
 from app.services.keys import console_remote_user
 from tests.conftest import settings_csrf_header
+
+
+def _expected_fingerprint(blob: bytes) -> str:
+    """The same form app.security.key_fingerprint and console._fingerprint_of_key produce."""
+    import base64
+    import hashlib
+
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+STUB_HOST_KEY_FINGERPRINT = _expected_fingerprint(b"stub-host-key-bytes")
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -46,6 +58,10 @@ def _make_router(db, settings, **kw) -> Router:
         "console_key_fingerprint": "SHA256:abc",
         "console_key_serial": 1,
         "console_installed_at": utcnow(),
+        # The key the stub SSH client presents, as the agent would have reported it over the
+        # heartbeat; a test that wants an unpinned router overrides these with None.
+        "console_host_key_fingerprint": STUB_HOST_KEY_FINGERPRINT,
+        "console_host_key_seen_at": utcnow(),
     }
     defaults.update(kw)
     item = Router(**defaults)
@@ -228,6 +244,22 @@ def test_state_ready(db, settings, router):
     assert console_state(db, router, settings) == STATE_READY
 
 
+def test_state_host_key_unverified(db, settings):
+    """No host key reported yet: the console refuses until the heartbeat reports one."""
+    item = _make_router(
+        db,
+        settings,
+        name="HU",
+        slug="hu",
+        console_host_key_fingerprint=None,
+        console_host_key_seen_at=None,
+    )
+    assert console_state(db, item, settings) == STATE_HOST_KEY_UNVERIFIED
+    status, code, _msg = console_service.state_error(STATE_HOST_KEY_UNVERIFIED)
+    assert (status, code) == (409, "console_host_key_unverified")
+    assert "reported" in _msg and "next heartbeat" in _msg
+
+
 def test_state_error_unknown_state_is_generic():
     status, code, _msg = console_service.state_error("bogus")
     assert status == 409
@@ -406,24 +438,47 @@ async def test_open_shell_requests_xterm_pty(db, settings, stub_ssh):
     assert connection.client.closed is True
 
 
-@pytest.mark.asyncio
-async def test_host_key_policy_pins_known_fingerprint(db, settings, stub_ssh):
-    item = _make_router(db, settings, name="P", slug="p")
+def test_host_key_policy_accepts_the_reported_pin_and_refuses_a_different_one(db, settings, stub_ssh):
+    """The policy no longer learns a key; it only accepts the one the agent reported."""
+
+    class _Key:
+        def asbytes(self):
+            return b"host-key-bytes"
+
+    pinned = _make_router(
+        db,
+        settings,
+        name="P",
+        slug="p",
+        console_host_key_fingerprint=_expected_fingerprint(b"host-key-bytes"),
+    )
+    policy = console_service.ConsoleHostKeyPolicy(pinned)
+    policy.missing_host_key(None, "127.0.0.1", _Key())
+    assert policy.observed == _expected_fingerprint(b"host-key-bytes")
+
+    # a *different* fingerprint: the policy must refuse with the changed-key error
+    pinned.console_host_key_fingerprint = "SHA256:definitely-not-matching"
+    strict = console_service.ConsoleHostKeyPolicy(pinned)
+    with pytest.raises(ConsoleError) as excinfo:
+        strict.missing_host_key(None, "127.0.0.1", _Key())
+    assert excinfo.value.code == "console_auth_failed"
+
+
+def test_host_key_policy_refuses_an_unpinned_router(db, settings, stub_ssh):
+    """No reported host key: the handshake ends before the session exists."""
+    item = _make_router(
+        db, settings, name="P0", slug="p0", console_host_key_fingerprint=None
+    )
     policy = console_service.ConsoleHostKeyPolicy(item)
 
     class _Key:
         def asbytes(self):
             return b"host-key-bytes"
 
-    policy.missing_host_key(None, "127.0.0.1", _Key())
-    assert policy.observed and policy.observed.startswith("SHA256:")
-
-    # now pin a *different* fingerprint: the policy must refuse
-    item.console_host_key_fingerprint = "SHA256:definitely-not-matching"
-    strict = console_service.ConsoleHostKeyPolicy(item)
     with pytest.raises(ConsoleError) as excinfo:
-        strict.missing_host_key(None, "127.0.0.1", _Key())
-    assert excinfo.value.code == "console_auth_failed"
+        policy.missing_host_key(None, "127.0.0.1", _Key())
+    assert excinfo.value.code == "console_host_key_unverified"
+    assert excinfo.value.status == 409
 
 
 def test_console_session_row_roundtrip(db, settings):
@@ -523,38 +578,40 @@ def test_channel_send_and_resize_are_used(monkeypatch):
 
 
 # --------------------------------------------------------------------------- host key pinning
-# The bug this covers: _pinned_host_key_fingerprint() probed attribute names the Router model
-# never had, so it always answered None and ConsoleHostKeyPolicy accepted ANY host key. A router
-# that had been taken over (or an impostor inside the tunnel) could therefore terminate the
-# panel's SSH session with a key of its own choosing and read everything typed into the console.
-# The pin is what makes that detectable; these tests are what keep the pin honest.
-def _expected_fingerprint(blob: bytes) -> str:
-    """The same form app.security.key_fingerprint and console._fingerprint_of_key produce."""
-    import base64
-    import hashlib
-
-    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-
-
+# The pin comes from the router agent over the authenticated heartbeat: the console refuses to
+# dial while the router has not reported its SSH host key, and refuses a key that differs from
+# the reported one. These tests keep that pin honest.
 @pytest.mark.asyncio
-async def test_first_use_pins_the_host_key_and_persists_it(db, settings, stub_ssh):
-    """First open: accept, record the fingerprint plus when it was seen, keep the session."""
+async def test_an_unpinned_router_refuses_the_console_before_dialing(db, settings, stub_ssh):
+    """No host key reported over the heartbeat yet: refuse, do not learn it from the dial.
+
+    The old behaviour pinned the key on the first successful handshake (trust on first use), which
+    let an impostor inside the tunnel define the trust anchor. Now the handshake ends before a
+    shell exists and the stored row keeps no pin.
+    """
     item = _make_router(
-        db, settings, name="HK1", slug="hk1", console_key_sealed=_sealed_keypair(settings)
+        db,
+        settings,
+        name="HK1",
+        slug="hk1",
+        console_key_sealed=_sealed_keypair(settings),
+        console_host_key_fingerprint=None,
+        console_host_key_seen_at=None,
     )
     assert item.console_host_key_fingerprint is None
 
-    client = await console_service.open_ssh(item, settings, db=db)
-    expected = _expected_fingerprint(_StubSSHClient.instances[0].host_key_bytes)
+    with pytest.raises(ConsoleError) as excinfo:
+        await console_service.open_ssh(item, settings)
 
-    assert _StubSSHClient.instances[0].closed is False
-    # the fingerprint travels on the client so the WS handler can audit it
-    assert client._tg_console_host_key_fingerprint == expected
-    # and it is on the row, with a timestamp, not only on the in-memory object
+    error = excinfo.value
+    assert error.code == "console_host_key_unverified"
+    assert error.status == 409
+    assert "next heartbeat" in error.message
+    assert _StubSSHClient.instances[0].closed is True
     db.expire_all()
     row = db.get(Router, item.id)
-    assert row.console_host_key_fingerprint == expected
-    assert row.console_host_key_seen_at is not None
+    assert row.console_host_key_fingerprint is None
+    assert row.console_host_key_seen_at is None
 
 
 @pytest.mark.asyncio
@@ -578,7 +635,7 @@ async def test_a_matching_pin_opens_the_console_and_leaves_the_row_alone(db, set
         console_host_key_seen_at=pinned_at,
     )
 
-    client = await console_service.open_ssh(item, settings, db=db)
+    client = await console_service.open_ssh(item, settings)
     assert _StubSSHClient.instances[0].closed is False
     assert client.connect_kwargs is not None
 
@@ -607,7 +664,7 @@ async def test_a_mismatched_pin_refuses_the_console_and_closes_the_client(db, se
     )
 
     with pytest.raises(ConsoleError) as excinfo:
-        await console_service.open_ssh(item, settings, db=db)
+        await console_service.open_ssh(item, settings)
 
     error = excinfo.value
     assert error.code == "console_auth_failed"
@@ -630,57 +687,11 @@ async def test_the_console_dial_still_forbids_agents_and_key_lookup(db, settings
     item = _make_router(
         db, settings, name="HK4", slug="hk4", console_key_sealed=_sealed_keypair(settings)
     )
-    await console_service.open_ssh(item, settings, db=db)
+    await console_service.open_ssh(item, settings)
     kwargs = _StubSSHClient.instances[0].connect_kwargs
     assert kwargs is not None
     assert kwargs["allow_agent"] is False
     assert kwargs["look_for_keys"] is False
-
-
-@pytest.mark.asyncio
-async def test_a_failed_pin_commit_does_not_break_the_console(
-    db, settings, stub_ssh, monkeypatch, caplog
-):
-    """A pin that cannot be saved is a warning, not a 502.
-
-    The commit happens inside the handshake worker; letting it raise would turn a database blip
-    into "the console is broken" for every router at once, and the cost of NOT saving is merely
-    that the pin is relearned next time.
-    """
-    item = _make_router(
-        db, settings, name="HK5", slug="hk5", console_key_sealed=_sealed_keypair(settings)
-    )
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr(db, "commit", boom)
-    with caplog.at_level("WARNING", logger="tunnelgate.console"):
-        client = await console_service.open_ssh(item, settings, db=db)
-
-    assert _StubSSHClient.instances[0].closed is False
-    assert client.connect_kwargs is not None
-    assert "could not persist the console host key pin" in caplog.text
-    # the rollback expunges the uncommitted pin, so the row stays unpinned: the next open learns
-    # it again, which is the documented consequence and much better than a console that cannot
-    # be opened at all.
-    assert db.get(Router, item.id).console_host_key_fingerprint is None
-
-
-@pytest.mark.asyncio
-async def test_opening_without_a_session_records_the_pin_in_memory(db, settings, stub_ssh):
-    """open_ssh(..., db=None) has to stay usable: record the pin, just do not persist it."""
-    item = _make_router(
-        db, settings, name="HK6", slug="hk6", console_key_sealed=_sealed_keypair(settings)
-    )
-    await console_service.open_ssh(item, settings)
-
-    assert item.console_host_key_fingerprint == _expected_fingerprint(
-        _StubSSHClient.instances[0].host_key_bytes
-    )
-    assert item.console_host_key_seen_at is not None
-    db.rollback()
-    assert db.get(Router, item.id).console_host_key_fingerprint is None
 
 
 # --------------------------------------------------------------------------- host key API
@@ -830,10 +841,11 @@ def test_clearing_the_host_key_pin_404s_for_an_unknown_router(admin_client):
 
 @pytest.mark.asyncio
 async def test_clearing_the_pin_lets_the_next_open_learn_a_new_key(db, settings, stub_ssh):
-    """End to end: pin -> cleared -> the next handshake records the NEW key instead of refusing.
+    """End to end: pin -> cleared -> the console refuses until the next heartbeat reports a key.
 
-    Without this the route would only be cosmetic: the reason it exists is that a reflashed
-    router presents a key the panel has never seen, and that has to be accepted exactly once.
+    Clearing the pin does NOT make the very next console open trust on first use again: the router
+    has to report its (new) host key over the authenticated heartbeat, and only then does the
+    console open.
     """
     item = _make_router(
         db,
@@ -847,7 +859,7 @@ async def test_clearing_the_pin_lets_the_next_open_learn_a_new_key(db, settings,
 
     # refused while the old pin stands
     with pytest.raises(ConsoleError) as excinfo:
-        await console_service.open_ssh(item, settings, db=db)
+        await console_service.open_ssh(item, settings)
     assert excinfo.value.code == "console_auth_failed"
 
     # an admin clears it ...
@@ -855,9 +867,21 @@ async def test_clearing_the_pin_lets_the_next_open_learn_a_new_key(db, settings,
     item.console_host_key_seen_at = None
     db.commit()
 
-    # ... and the next open learns the key the router now presents
-    await console_service.open_ssh(item, settings, db=db)
-    observed = _expected_fingerprint(_StubSSHClient.instances[-1].host_key_bytes)
+    # ... and an open refuses until the heartbeat reports the key the router now presents
+    with pytest.raises(ConsoleError) as excinfo:
+        await console_service.open_ssh(item, settings)
+    assert excinfo.value.code == "console_host_key_unverified"
+    db.expire_all()
+    row = db.get(Router, item.id)
+    assert row.console_host_key_fingerprint is None
+    assert row.console_host_key_seen_at is None
+
+    # the heartbeat re-pins the reported key, and then the console opens
+    observed = _expected_fingerprint(_StubSSHClient.host_key_bytes)
+    row.console_host_key_fingerprint = observed
+    row.console_host_key_seen_at = utcnow()
+    db.commit()
+    await console_service.open_ssh(item, settings)
     db.expire_all()
     row = db.get(Router, item.id)
     assert row.console_host_key_fingerprint == observed

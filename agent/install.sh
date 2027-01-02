@@ -51,7 +51,7 @@ set -u
 # explicitly below, so this default never gets in the way.
 umask 077
 
-CLIENT_VERSION="1.5"
+CLIENT_VERSION="1.6"
 EXCHANGE_PATH="/api/v1/routers/bootstrap/exchange"
 
 # Absolute paths on a real OpenWrt install. Each can be redirected for testing (the test
@@ -1070,6 +1070,8 @@ write_heartbeat_bin() {
 #   * consume the console key registration delivered in the response: when the serial in
 #     UCI is behind the serial shipped by the panel, rewrite the tunnelgate-console line in
 #     /etc/dropbear/authorized_keys, bump the stored serial and report console_installed;
+#   * report the router's own SSH (dropbear) host key fingerprint so the panel can pin it and
+#     refuse a console dial before the key has ever been seen (no trust on first use);
 #   * self-update when the panel advertises a newer agent in desired.agent_update: download the
 #     tar.gz bundle, verify its checksum AND its usign (Ed25519) signature against the public
 #     key pinned in UCI by the installer (agent_pubkey), then atomically replace the agent's own
@@ -1088,7 +1090,7 @@ OPENWRT_RELEASE_FILE=${TG_OPENWRT_RELEASE:-/etc/openwrt_release}
 # The JSON reader is installed next to the other agent files; the installer writes
 # its exact path into UCI (TG_LIB_DIR overrides it, for tests and odd layouts).
 LIB_DIR=${TG_LIB_DIR:-}
-CLIENT_VERSION="1.5"
+CLIENT_VERSION="1.6"
 DEFAULT_KEYS=${TG_KEYS:-/etc/dropbear/authorized_keys}
 CONSOLE_MARK=tunnelgate-console
 # rpcd ACL definitions whose top-level groups the LuCI session is granted (tests override).
@@ -1568,6 +1570,24 @@ detect_lan_ip() {
     printf '%s' "$_lan" | tr -cd '0-9.' | cut -c1-64
 }
 
+# dropbear_host_key_fingerprint -> "SHA256:..." of the router's SSH host key, empty when unknown.
+# The panel's SSH client tries ed25519 before ecdsa or rsa, so the fingerprint of the first key
+# file in that order is the key the panel will actually see. The panel pins the first value it
+# receives and refuses to open the console while it has none.
+dropbear_host_key_fingerprint() {
+    command -v ssh-keygen >/dev/null 2>&1 || return 0
+    _hk_dir=${TG_DROPBEAR_DIR:-/etc/dropbear}
+    for _hk_name in dropbear_ed25519_host_key dropbear_ecdsa_host_key dropbear_rsa_host_key; do
+        _hk_file="$_hk_dir/$_hk_name"
+        [ -r "$_hk_file" ] || continue
+        _hk_fp=$(ssh-keygen -lf "$_hk_file" 2>/dev/null | awk 'NR == 1 { print $2 }')
+        case "$_hk_fp" in
+        SHA256:*) printf '%s' "$_hk_fp"; return 0 ;;
+        esac
+    done
+    return 0
+}
+
 # send_heartbeat [console_installed_flag] -> prints HTTP status
 send_heartbeat() {
     _hostname=$(uname -n 2>/dev/null)
@@ -1597,6 +1617,10 @@ send_heartbeat() {
         # The rpcd session the panel injects as LuCI's cookie (or "" to clear a stale one).
         if [ "${LUCI_SESSION_SEND:-0}" = "1" ]; then
             printf ',"luci_session":%s' "$(json_quote "$LUCI_SESSION")"
+        fi
+        # The router's own dropbear host key, so the panel can pin it before any console dial.
+        if [ -n "$console_host_key_fingerprint" ]; then
+            printf ',"console_host_key_fingerprint":%s' "$(json_quote "$console_host_key_fingerprint")"
         fi
         # The credential in the body: the only channel a pre-24.10 uclient-fetch can use.
         printf ',"api_token":%s' "$(json_quote "$api_token")"
@@ -1902,6 +1926,7 @@ adopt_ssh_endpoint() {
 heartbeat_url=$(cfg_get heartbeat_url)
 api_token=$(cfg_get api_token)
 console_enabled=$(cfg_get console_enabled)
+console_host_key_fingerprint=$(dropbear_host_key_fingerprint)
 keys_path=$(cfg_get console_authorized_keys_path)
 [ -n "$keys_path" ] || keys_path=$DEFAULT_KEYS
 

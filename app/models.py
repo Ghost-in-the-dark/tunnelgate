@@ -123,14 +123,15 @@ class Router(Base):
     console_key_serial: Mapped[int] = mapped_column(Integer, default=0)
     console_installed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
-    # The router's SSH host key, learned on the FIRST successful console handshake and then
-    # required never to change. The console connection dials a loopback listener that the
+    # The router's SSH host key, reported by the agent over the authenticated heartbeat and
+    # then required never to change. The console connection dials a loopback listener that the
     # router's own authenticated tunnel created, so the tunnel already establishes identity;
     # this is defence in depth for the case that matters - a router whose tunnel key was
     # stolen, or one that has been reflashed or replaced by an attacker who took the device.
     # Without it a router could present any host key and the panel would accept the session.
-    # NULL means "not yet observed": the first handshake records it (trust on first use) and
-    # every later handshake refuses a different value until an admin clears the pin.
+    # NULL means "not yet reported": the console refuses to dial until the agent reports a key,
+    # and an admin clears the pin via DELETE .../console/host-key so the next heartbeat
+    # re-pins a legitimately changed host key.
     console_host_key_fingerprint: Mapped[str | None] = mapped_column(String(128), default=None)
     console_host_key_seen_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 

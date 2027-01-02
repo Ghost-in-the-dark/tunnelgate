@@ -290,10 +290,7 @@ async def start_console(
     # into a clean 502 with the real reason, and it validates the sealed key end to end.
     connection = None
     try:
-        # db is passed so a host key met for the first time is pinned here, on the reachability
-        # probe, rather than only on the WebSocket that follows it: an operator who gets a
-        # ticket must be able to redeems it without the second handshake learning a new pin.
-        connection = await console_service.open_ssh(item, settings, db=db)
+        connection = await console_service.open_ssh(item, settings)
     except console_service.ConsoleError as exc:
         _audit_start(
             db,
@@ -362,20 +359,21 @@ async def clear_console_host_key(
     admin: AdminUser,
     _csrf: Annotated[None, CsrfGuard],
 ) -> Response:
-    """Forget the router's pinned SSH host key so the next console open learns a new one.
+    """Forget the router's pinned SSH host key so the next heartbeat re-pins the reported one.
 
-    This is the counterpart of the trust-on-first-use pin in app/services/console.py. A pin is
-    what stops a compromised or replaced router from presenting its own host key, so it must
-    never be relearned silently - but a router that was legitimately reflashed or swapped DOES
-    come back with a new host key, and without this route every console open on that device
-    fails with console_auth_failed and the operator has no way out except editing the database.
+    The pin is the fingerprint the router agent reports over the authenticated heartbeat (see
+    app/services/console.py). It is what stops a compromised or replaced router from presenting
+    its own host key, so it must never be relearned silently - but a router that was
+    legitimately reflashed or swapped DOES come back with a new host key, and without this route
+    every console open on that device fails with console_auth_failed and the operator has no way
+    out except editing the database.
 
     Deliberately admin-only and audited: clearing the pin is exactly the action an attacker who
     has taken a router would want a confused operator to perform, so it leaves a row naming who
     did it and the fingerprint they discarded.
 
     It terminates nothing. A live shell keeps running (the key was verified when it opened);
-    the pin is simply relearned - and re-audited as a new pin - on the next open.
+    after clearing, the router's next heartbeat re-pins the key it reports.
     """
     item = _get_router(db, router_id, admin)
     previous = item.console_host_key_fingerprint

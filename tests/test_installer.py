@@ -1240,11 +1240,11 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     tmp, env = installed["tmp"], installed["env"]
     env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.6")
+    bundle = _test_bundle("1.7")
     panel.bundle = bundle
     _advertise(
         panel,
-        "1.6",
+        "1.7",
         hashlib.sha256(bundle).hexdigest(),
         agent_signing.keypair_sign(installed["signing_key"], bundle),
     )
@@ -1252,7 +1252,7 @@ def test_heartbeat_self_updates_the_agent_without_touching_the_tunnel(installed)
     (tmp / "usr/bin/tunnelgate-uninstall").write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert uci_options(config)["client_version"] == "1.6"
+    assert uci_options(config)["client_version"] == "1.7"
     assert (tmp / "usr/bin/tunnelgate-uninstall").read_text() == UNINSTALL.read_text()
     assert "tunnel not restarted" in result.stderr
     assert any(c["path"].endswith("/agent-update") for c in panel.calls)
@@ -1269,16 +1269,16 @@ def test_heartbeat_rejects_a_bundle_with_the_wrong_checksum(installed) -> None:
     tmp, env = installed["tmp"], installed["env"]
     env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.6")
+    bundle = _test_bundle("1.7")
     panel.bundle = bundle
-    _advertise(panel, "1.6", "0" * 64, agent_signing.keypair_sign(installed["signing_key"], bundle))
+    _advertise(panel, "1.7", "0" * 64, agent_signing.keypair_sign(installed["signing_key"], bundle))
     stale = tmp / "usr/bin/tunnelgate-uninstall"
     stale.write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "checksum mismatch" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.5"
+    assert uci_options(config)["client_version"] == "1.6"
 
 
 @needs_sshd
@@ -1294,12 +1294,12 @@ def test_heartbeat_rejects_a_bundle_signed_by_another_key(installed) -> None:
     tmp, env = installed["tmp"], installed["env"]
     env = _usign_verifier(env, tmp)
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.6")
+    bundle = _test_bundle("1.7")
     panel.bundle = bundle
     attacker = agent_signing.generate_keypair()
     _advertise(
         panel,
-        "1.6",
+        "1.7",
         hashlib.sha256(bundle).hexdigest(),
         agent_signing.keypair_sign(attacker, bundle),
     )
@@ -1309,7 +1309,7 @@ def test_heartbeat_rejects_a_bundle_signed_by_another_key(installed) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "does not match the pinned agent key" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.5"
+    assert uci_options(config)["client_version"] == "1.6"
 
 
 @needs_sshd
@@ -1319,18 +1319,18 @@ def test_heartbeat_rejects_an_unsigned_bundle(installed) -> None:
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.6")
+    bundle = _test_bundle("1.7")
     panel.bundle = bundle
     import hashlib
 
-    _advertise(panel, "1.6", hashlib.sha256(bundle).hexdigest(), None)
+    _advertise(panel, "1.7", hashlib.sha256(bundle).hexdigest(), None)
     stale = tmp / "usr/bin/tunnelgate-uninstall"
     stale.write_text("#!/bin/sh\necho stale\n")
     result = run(["dash", str(tmp / "usr/bin/tunnelgate-heartbeat")], env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "did not sign the bundle" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.5"
+    assert uci_options(config)["client_version"] == "1.6"
 
 
 @needs_sshd
@@ -1346,11 +1346,11 @@ def test_heartbeat_refuses_to_update_without_a_signature_verifier(installed) -> 
     panel = installed["panel"]
     tmp, env = installed["tmp"], installed["env"]
     config = tmp / "etc/config/tunnelgate"
-    bundle = _test_bundle("1.6")
+    bundle = _test_bundle("1.7")
     panel.bundle = bundle
     _advertise(
         panel,
-        "1.6",
+        "1.7",
         hashlib.sha256(bundle).hexdigest(),
         agent_signing.keypair_sign(installed["signing_key"], bundle),
     )
@@ -1360,7 +1360,7 @@ def test_heartbeat_refuses_to_update_without_a_signature_verifier(installed) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "usign is not installed" in result.stderr
     assert stale.read_text() == "#!/bin/sh\necho stale\n"
-    assert uci_options(config)["client_version"] == "1.5"
+    assert uci_options(config)["client_version"] == "1.6"
 
 
 # ---------------------------------------------------------------------------------------

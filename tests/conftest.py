@@ -136,6 +136,23 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
     return Settings(**params)
 
 
+@pytest.fixture(autouse=True)
+def _cheap_scrypt(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hash passwords with cheaper scrypt parameters during the test run.
+
+    The production policy is n=2**16 (about four times slower than n=2**14); the suite hashes
+    passwords on almost every sign-in and PIN flow, which made the run several minutes longer.
+    tests/test_security.py checks the real policy and keeps the production cost.
+    """
+    if Path(request.node.path).name == "test_security.py":
+        return
+    from app import security
+
+    monkeypatch.setattr(security, "SCRYPT_N", 2**14)
+    monkeypatch.setattr(security, "SCRYPT_R", 8)
+    monkeypatch.setattr(security, "SCRYPT_P", 1)
+
+
 @pytest.fixture()
 def settings(tmp_path: Path) -> Iterator[Settings]:
     s = make_settings(tmp_path)
